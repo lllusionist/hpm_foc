@@ -124,6 +124,7 @@
       <file file_name="../../core/outer/inc/foc.h" />
       <file file_name="../../core/outer/inc/foc_cal.h" />
       <file file_name="../../core/outer/inc/foc_ctrl.h" />
+      <file file_name="../../core/outer/inc/nfo.h" />
       <file file_name="../../core/outer/inc/position_profile.h" />
             <file file_name="../../core/outer/inc/foc_task.h" />
             <file file_name="../../core/outer/inc/config.h" />
@@ -137,6 +138,7 @@
       <file file_name="../../core/outer/src/foc.c" />
       <file file_name="../../core/outer/src/foc_cal.c" />
       <file file_name="../../core/outer/src/foc_ctrl.c" />
+      <file file_name="../../core/outer/src/nfo.c" />
       <file file_name="../../core/outer/src/position_profile.c" />
             <file file_name="../../core/outer/src/foc_task.c" />
             <file file_name="../../core/outer/src/anticog.c" />

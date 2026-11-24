@@ -76,6 +76,41 @@ class AdcContractTests(unittest.TestCase):
         self.assertLess(trip, callback.index("foc_voltage("))
         self.assertIn("disable_bldc_pwm_output();", callback[:trip])
 
+    def test_nfo_seed_uses_one_sample_and_parallel_validity_checks_encoder(self):
+        init_path = FOC[
+            FOC.index("if (!nfo_observer.initialized)"):
+            FOC.index("if (!nfo_step(&nfo_observer")
+        ]
+        self.assertRegex(init_path, r"foc_nfo_publish\(phase, phase_vel\);\s*return;")
+        self.assertIn("nfo_has_step && nfo_observer.valid", FOC)
+        self.assertIn("fabsf(phase_vel) >=", FOC)
+        self.assertIn("M_2PI * NFO_PLL_MIN_ELECTRICAL_HZ", FOC)
+        self.assertIn("fabsf(phase_error) <= FOC_NFO_PHASE_MATCH_LIMIT_RAD", FOC)
+        self.assertIn("nfo_has_step = true;", FOC)
+
+    def test_nfo_voltage_reconstruction_matches_pwm_output_polarity(self):
+        self.assertRegex(
+            FOC,
+            r"nfo_applied_voltage_alpha\s*=\s*-FOC\.Vbus_filt\s*\*",
+        )
+        self.assertRegex(
+            FOC,
+            r"nfo_applied_voltage_beta\s*=\s*-FOC\.Vbus_filt\s*\*",
+        )
+
+    def test_nfo_voltage_uses_pwm_duty_before_deadtime_compensation(self):
+        current_loop = FOC[
+            FOC.index("static void foc_current("):
+            FOC.index("FOC.Iq = i_q;")
+        ]
+        self.assertRegex(
+            current_loop,
+            r"float nfo_duty_a = CLAMP\(dtc_a, 0\.0f, 0\.96f\);"
+            r"[\s\S]*?dtc_a -= dt_comp \* ca;"
+            r"[\s\S]*?nfo_applied_voltage_alpha = -FOC\.Vbus_filt"
+            r"\s*\*\s*\(2\.0f \* nfo_duty_a - nfo_duty_b - nfo_duty_c\)",
+        )
+
     def test_resistance_calibration_leaves_pwm_writes_to_adc_callback(self):
         self.assertIn("foc_set_resistance_voltage(r_volt);", CAL)
         self.assertNotRegex(CAL, r"\b(?:pwm_set_duty|FOC_voltage)\(")

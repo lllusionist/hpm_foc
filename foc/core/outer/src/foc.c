@@ -2,6 +2,7 @@
 #include "adc.h"
 #include "encoder.h"
 #include "foc_task.h"
+#include "nfo.h"
 #include "vofa.h"
 
 volatile foc_data_t FOC;
@@ -21,6 +22,41 @@ static volatile uint8_t step_state; /* 0 idle, 1 running, 2 done */
 static volatile float resistance_voltage;
 static volatile uint32_t arm_adc_frame;
 static volatile foc_phase_trip_t phase_trip;
+#define FOC_NFO_PHASE_MATCH_LIMIT_RAD 0.20f
+static nfo_t nfo_observer;
+static bool nfo_has_step;
+static float nfo_applied_voltage_alpha;
+static float nfo_applied_voltage_beta;
+
+static void foc_nfo_reset(void)
+{
+	nfo_reset(&nfo_observer);
+	nfo_has_step = false;
+	nfo_applied_voltage_alpha = 0.0f;
+	nfo_applied_voltage_beta = 0.0f;
+	FOC.nfo_phase = NAN;
+	FOC.nfo_phase_vel = NAN;
+	FOC.nfo_phase_error = NAN;
+	FOC.nfo_flux = NAN;
+	FOC.nfo_valid = 0.0f;
+	FOC.nfo_flux_phase = NAN;
+}
+
+static void foc_nfo_publish(float phase, float phase_vel)
+{
+	float phase_error = remainderf(nfo_observer.phase - phase, M_2PI);
+	FOC.nfo_phase = nfo_observer.phase;
+	FOC.nfo_phase_vel = nfo_observer.phase_vel;
+	FOC.nfo_phase_error = phase_error;
+	FOC.nfo_flux = nfo_observer.flux_magnitude;
+	FOC.nfo_flux_phase = atan2f(nfo_observer.sine,
+				    nfo_observer.cosine);
+	FOC.nfo_valid = nfo_has_step && nfo_observer.valid &&
+		fabsf(phase_vel) >=
+			M_2PI * NFO_PLL_MIN_ELECTRICAL_HZ &&
+		fabsf(phase_error) <= FOC_NFO_PHASE_MATCH_LIMIT_RAD ?
+		1.0f : 0.0f;
+}
 
 /* 在任务上下文读取锁存快照，避免下一拍覆盖原始越限值。 */
 bool foc_read_phase_trip(foc_phase_trip_t *trip)
@@ -292,6 +328,7 @@ void foc_disarm(void)
 	FOC.current_ctrl_integral_q = 0;
 
 	FOC.Iq_set = 0;
+	foc_nfo_reset();
 
 	taskEXIT_CRITICAL();
 }
@@ -334,6 +371,60 @@ void foc_arm(void)
 	taskEXIT_CRITICAL();
 }
 
+/* NFO 与编码器并行运行，使用上一 PWM 周期的实际 αβ 电压。 */
+static void foc_nfo_observe(float i_alpha, float i_beta, float phase,
+			    float phase_vel)
+{
+	if (!FOC.is_armed || !Config.calib_valid || Config.pole_pairs <= 0 ||
+	    !isfinite(Config.phase_resistance) || Config.phase_resistance <= 0.0f ||
+	    !isfinite(Config.phase_inductance) || Config.phase_inductance <= 0.0f ||
+	    !isfinite(Config.flux_linkage) || Config.flux_linkage <= 0.0f ||
+	    !isfinite(Config.velocity_limit) || Config.velocity_limit <= 0.0f) {
+		FOC.nfo_phase = NAN;
+		FOC.nfo_phase_vel = NAN;
+		FOC.nfo_phase_error = NAN;
+		FOC.nfo_flux = NAN;
+		FOC.nfo_valid = 0.0f;
+		FOC.nfo_flux_phase = NAN;
+		return;
+	}
+
+	if (!nfo_observer.initialized) {
+		if (!nfo_init(&nfo_observer, Config.phase_resistance,
+			      Config.phase_inductance, Config.flux_linkage,
+			      CURRENT_MEASURE_PERIOD,
+			      M_2PI * (float)Config.pole_pairs * Config.velocity_limit,
+			      phase, phase_vel, nfo_applied_voltage_alpha,
+			      nfo_applied_voltage_beta, i_alpha, i_beta)) {
+			FOC.nfo_phase = NAN;
+			FOC.nfo_phase_vel = NAN;
+			FOC.nfo_phase_error = NAN;
+			FOC.nfo_flux = NAN;
+			FOC.nfo_valid = 0.0f;
+			FOC.nfo_flux_phase = NAN;
+			return;
+		}
+
+		/* Initialization consumes this voltage/current pair as the seed sample. */
+		foc_nfo_publish(phase, phase_vel);
+		return;
+	}
+
+	if (!nfo_step(&nfo_observer, nfo_applied_voltage_alpha,
+		      nfo_applied_voltage_beta, i_alpha, i_beta)) {
+		FOC.nfo_phase = NAN;
+		FOC.nfo_phase_vel = NAN;
+		FOC.nfo_phase_error = NAN;
+		FOC.nfo_flux = nfo_observer.flux_magnitude;
+		FOC.nfo_valid = 0.0f;
+		FOC.nfo_flux_phase = NAN;
+		return;
+	}
+
+	nfo_has_step = true;
+	foc_nfo_publish(phase, phase_vel);
+}
+
 void FOC_update_current_ctrl_gain(float bw)
 {
 	float bandwidth = bw * M_2PI;
@@ -353,6 +444,9 @@ static void foc_current(float Id_set, float Iq_set, float phase,
 
 	float i_alpha, i_beta;
 	clarke_transform(ia, ib, ic, &i_alpha, &i_beta);
+	tFSMState stage = foc_get_stage();
+	if (stage == RUN || stage == ANTICOGGING)
+		foc_nfo_observe(i_alpha, i_beta, phase, phase_vel);
 
 	float i_d, i_q;
 	park_transform(i_alpha, i_beta, phase, &i_d, &i_q);
@@ -406,6 +500,15 @@ static void foc_current(float Id_set, float Iq_set, float phase,
 	/* 把 dtc 用局部变量代替 volatile 字段: 只在 ISR 里用, 无需跨上下文可见 */
 	float dtc_a, dtc_b, dtc_c;
 	if (0 == SVPWM(alpha, beta, &dtc_a, &dtc_b, &dtc_c)) {
+		/*
+		 * The compare-duty correction below compensates the hardware dead time.
+		 * Reconstruct NFO voltage from the base SVPWM duties so the observer
+		 * does not count that compensation as extra motor terminal voltage.
+		 */
+		float nfo_duty_a = CLAMP(dtc_a, 0.0f, 0.96f);
+		float nfo_duty_b = CLAMP(dtc_b, 0.0f, 0.96f);
+		float nfo_duty_c = CLAMP(dtc_c, 0.0f, 0.96f);
+
 		/* 死区补偿: 用"给定 dq 电流"反算三相电流方向来定补偿极性.
 		 * 绝不能用实测相电流: 那是一条正反馈支路, 增量增益
 		 *     Vbus·(DT_DEAD_NS/T_pwm)/DT_COMP_ITH
@@ -437,6 +540,11 @@ static void foc_current(float Id_set, float Iq_set, float phase,
 		dtc_a -= dt_comp * ca;
 		dtc_b -= dt_comp * cb;
 		dtc_c -= dt_comp * cc;
+		/* PWM 上桥输出极性与 SVPWM 比较值反相，恢复基准高边占空比后还原 αβ 电压。 */
+		nfo_applied_voltage_alpha = -FOC.Vbus_filt *
+			(2.0f * nfo_duty_a - nfo_duty_b - nfo_duty_c) / 3.0f;
+		nfo_applied_voltage_beta = -FOC.Vbus_filt *
+			(nfo_duty_b - nfo_duty_c) * ONE_BY_SQRT3;
 		pwm_set_duty(dtc_a, dtc_b, dtc_c);
 	}
 
@@ -635,6 +743,7 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 
 void foc_init(void)
 {
+	foc_nfo_reset();
 	FOC.fault_code = FOC_FAULT_NONE;
 	FOC.statusword.status.status_code = 0;
 	FOC.statusword.errors.errors_code = 0;

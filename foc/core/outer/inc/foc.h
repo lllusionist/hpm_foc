@@ -155,6 +155,13 @@ typedef struct {
 	volatile bool saturated; /* 电压饱和标志 */
 	volatile bool ff_enable; /* 反电势前馈/解耦使能 (调试用) */
 
+	volatile float nfo_phase;       /* NFO+PLL 并行估算电角度 (rad) */
+	volatile float nfo_phase_vel;   /* NFO+PLL 并行估算电角速度 (rad/s) */
+	volatile float nfo_phase_error; /* NFO角度减编码器角度 (rad) */
+	volatile float nfo_flux;        /* NFO估算磁链幅值 (Wb) */
+	volatile float nfo_valid;       /* NFO有效且与编码器角度相差不超过0.20rad */
+	volatile float nfo_flux_phase;  /* NLFO磁链向量原始角度 (rad), 未经PLL */
+
 	volatile float Power_filt; /* 功率 (W) */
 	volatile float torque;	   /* 转矩估算 (N·m) */
 

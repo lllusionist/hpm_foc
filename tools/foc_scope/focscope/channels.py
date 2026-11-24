@@ -37,6 +37,12 @@ _FALLBACK = [
     ("pos_target",  "机械目标角",  "rad"),
     ("pos_actual",  "机械实际角",  "rad"),
     ("pos_error",   "跟随误差",   "rad"),
+    ("nfo_phase",   "NFO+PLL估算电角度", "rad"),
+    ("nfo_phase_vel", "NFO+PLL估算电角速度", "rad/s"),
+    ("nfo_phase_error", "NFO角度减编码器角度", "rad"),
+    ("nfo_flux",    "NFO估算磁链幅值", "Wb"),
+    ("nfo_valid",   "NFO有效且与编码器角度一致", ""),
+    ("nfo_flux_phase", "NLFO磁链向量原始角度", "rad"),
 ]
 
 _parsed = load_channels()

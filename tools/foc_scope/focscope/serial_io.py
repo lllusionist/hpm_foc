@@ -4,7 +4,7 @@ import queue
 import threading
 import time
 
-from .protocol import JustfloatParser, pack_cmd, CFG_MAGIC
+from .protocol import JustfloatParser, pack_cmd, CFG_MAGIC, STATUS_MAGIC
 
 try:
     import serial
@@ -21,6 +21,7 @@ class SerialIO:
         self.thread = None
         self.q = queue.Queue(maxsize=20000)
         self.cfg_q = queue.Queue()
+        self.status_q = queue.Queue()
         self._lock = threading.Lock()
         self._parser = JustfloatParser()
         self.rx_bytes = 0
@@ -96,6 +97,7 @@ class SerialIO:
             self.thread.join(timeout=0.3)
             self.thread = None
         self.poll_config()
+        self.poll_status()
         while True:
             try:
                 self.q.get_nowait()
@@ -134,26 +136,25 @@ class SerialIO:
                 self.dropped += 1
 
     def _ingest(self, buf, data):
-        """并入新数据, 先剥离 $FOCFG 配置行, 其余按 Justfloat 解析."""
+        """剥离 ASCII 配置/状态行, 其余内容按 Justfloat 波形解析."""
         buf += data
-        m = len(CFG_MAGIC)
+        magics = (CFG_MAGIC, STATUS_MAGIC)
         while True:
-            idx = buf.find(CFG_MAGIC)
-            if idx < 0:
-                # 仅在末尾可能是 magic 前缀时保留少量字节, 其余立即解析
+            found = [(buf.find(magic), magic) for magic in magics]
+            found = [(idx, magic) for idx, magic in found if idx >= 0]
+            if not found:
                 hold = 0
-                for k in range(min(m - 1, len(buf)), 0, -1):
-                    if buf[-k:] == CFG_MAGIC[:k]:
-                        hold = k
-                        break
-                if hold:
-                    self._feed(bytes(buf[:-hold]))
-                    del buf[-hold:]
-                else:
-                    if buf:
-                        self._feed(bytes(buf))
-                        del buf[:]
+                for magic in magics:
+                    for k in range(min(len(magic) - 1, len(buf)), 0, -1):
+                        if buf[-k:] == magic[:k]:
+                            hold = max(hold, k)
+                            break
+                split = len(buf) - hold
+                if split:
+                    self._feed(bytes(buf[:split]))
+                    del buf[:split]
                 break
+            idx, magic = min(found, key=lambda item: item[0])
             if idx > 0:
                 self._feed(bytes(buf[:idx]))
                 del buf[:idx]
@@ -163,7 +164,10 @@ class SerialIO:
             line = bytes(buf[:end]).decode("ascii", "ignore").strip()
             del buf[:end + 1]
             if line:
-                self.cfg_q.put(line)
+                if magic == CFG_MAGIC:
+                    self.cfg_q.put(line)
+                else:
+                    self.status_q.put(line)
 
     def _reader(self, port):
         buf = bytearray()
@@ -187,6 +191,15 @@ class SerialIO:
         while True:
             try:
                 out.append(self.cfg_q.get_nowait())
+            except queue.Empty:
+                break
+        return out
+
+    def poll_status(self):
+        out = []
+        while True:
+            try:
+                out.append(self.status_q.get_nowait())
             except queue.Empty:
                 break
         return out

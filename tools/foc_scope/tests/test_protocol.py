@@ -47,11 +47,18 @@ class TestJustfloatParser(unittest.TestCase):
 
     def test_position_channels_extend_the_legacy_frame(self):
         legacy = tuple(float(i) for i in range(22))
-        extended = legacy + (0.25, -0.125, 0.375)
+        extended = legacy + (0.25, -0.125, 0.375, 1.0, 12.0,
+                             0.02, 0.0007, 1.0, -2.5)
         self.assertEqual(NCH, len(extended))
         p = JustfloatParser()
-        self.assertEqual(p.feed(self._frame(*legacy) + self._frame(*extended)),
-                         [legacy, extended])
+        frames = p.feed(self._frame(*legacy) + self._frame(*extended))
+        self.assertEqual(frames[0], legacy)
+        self.assertEqual(len(frames[1]), NCH)
+        self.assertEqual(frames[1][:27], extended[:27])
+        self.assertAlmostEqual(frames[1][27], extended[27])
+        self.assertAlmostEqual(frames[1][28], extended[28])
+        self.assertEqual(frames[1][29], extended[29])
+        self.assertEqual(frames[1][30], extended[30])
 
 
 class TestStepReply(unittest.TestCase):

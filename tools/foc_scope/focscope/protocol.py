@@ -16,6 +16,7 @@ CMD = {
     "set_anticog": 0x2A, "set_ff": 0x2B, "anticog_sweep": 0x2E,
            "dump_cog": 0x2C, "home": 0x2D, "save": 0x3F, "reset": 0x3B,
     "getcfg": 0x3E,
+    "get_status": 0x62,
     "curkp": 0x40, "curki": 0x41, "velkp": 0x42, "velki": 0x43, "poskp": 0x44,
     "curbw": 0x58, "motor_profile": 0x5F,
     "uv": 0x56, "ov": 0x57,
@@ -24,7 +25,8 @@ CMD = {
 
 TAIL = b"\x00\x00\x80\x7f"
 CFG_MAGIC = b"$FOCFG,"
-NCH = 25
+STATUS_MAGIC = b"$FOCSW,"
+NCH = 31
 HEARTBEAT_INTERVAL_MS = 100
 FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 STEP_MAGIC = b"$STEP,"

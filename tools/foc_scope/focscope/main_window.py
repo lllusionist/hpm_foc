@@ -22,6 +22,7 @@ from .serial_io import SerialIO, HAVE_SERIAL
 from .plot import PlotWidget, OverviewWidget
 from .panels import TitleBar, LeftPanel, RightDataPanel, StatusBarWidget, ChannelDialog, num, TargetSlider
 from .recorder import Recorder, write_csv, default_dir, make_filename
+from .test_workflow import NfoTestDialog
 
 CMD_NAME = {v: k for k, v in CMD.items()}
 
@@ -72,6 +73,11 @@ class MainWindow(QWidget):
         self._frozen = False
         self._last_tx = 0.0
         self._last_fault = None
+        self._device_config = {}
+        self._device_config_at = 0.0
+        self._device_status = None
+        self._device_status_at = 0.0
+        self._last_waveform_at = 0.0
         self._fault_idx = index_of("fault")
         self._cfg_wait_until = 0.0
         self._demo_t = 0.0
@@ -311,6 +317,10 @@ class MainWindow(QWidget):
             "color:%s;background:#ffffff;border:1px solid #ccd2db;border-radius:6px;"
             "QToolButton:hover{background:#f1f4f9;}" % theme.ACCENT)
         row2.addWidget(self.btn_send_target)
+        self.btn_nfo_test = QPushButton("NFO流程")
+        self.btn_nfo_test.setToolTip("准备检查、正反向低速测试、自动录波和失能确认")
+        self.btn_nfo_test.setEnabled(False)
+        row2.addWidget(self.btn_nfo_test)
         v.addLayout(row2)
 
         self._apply_target(None)
@@ -345,6 +355,7 @@ class MainWindow(QWidget):
         self.btn_anticog_sweep.clicked.connect(lambda: self.send(CMD["anticog_sweep"]))
         self.btn_zero.clicked.connect(lambda: self.send(CMD["home"]))
         self.btn_record.clicked.connect(self.toggle_record)
+        self.btn_nfo_test.clicked.connect(self.open_nfo_test)
         self.btn_clear.clicked.connect(self.clear_data)
         self.btn_freeze.clicked.connect(self.toggle_freeze)
         self.btn_auto.clicked.connect(self.autoscale_all)
@@ -406,6 +417,7 @@ class MainWindow(QWidget):
             self.send(CMD["opmode"], float(self._mode))
         # 连接后自动读取一次设备参数
         self.request_config()
+        self.request_statusword()
 
     def disconnect(self):
         if self.io.is_open() and not self.io.link_lost:
@@ -422,10 +434,17 @@ class MainWindow(QWidget):
         self.left.btn_disconnect.setEnabled(on)
         self.title.set_connected(on, "已连接" if on else "未连接")
         self.statusbar.set_connected(on)
+        self.btn_nfo_test.setEnabled(on and not self.demo)
         for button in (self.btn_disable, self.btn_anticog,
                        self.btn_anticog_sweep, self.btn_zero):
             button.setEnabled(on)
         self._last_fault = None
+        if not on:
+            self._device_config = {}
+            self._device_config_at = 0.0
+            self._device_status = None
+            self._device_status_at = 0.0
+            self._last_waveform_at = 0.0
         self.lbl_fault.setToolTip("")
         self._motor_profile = None
         self._motor_req = None
@@ -501,6 +520,22 @@ class MainWindow(QWidget):
             self._cfg_wait_until = time.monotonic() + 1.5
             self.statusbar.flash("正在读取设备参数…")
 
+    def request_statusword(self):
+        if self.io.is_open():
+            self.send(CMD["get_status"])
+
+    def open_nfo_test(self):
+        if not self.io.is_open() or self.demo:
+            QMessageBox.information(self, "NFO 测试流程", "请先连接驱动器，再开始测试准备。")
+            return
+        dialog = getattr(self, "_nfo_test_dialog", None)
+        if dialog is None:
+            dialog = NfoTestDialog(self)
+            self._nfo_test_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
     def _update_target_defs(self):
         TARGET_DEFS[0] = ("目标电流 (A)", "torque", -self._cur_lim, self._cur_lim, 0.001)
         TARGET_DEFS[1] = ("目标速度 (rps)", "velocity", -self._vel_lim, self._vel_lim, 0.001)
@@ -545,6 +580,8 @@ class MainWindow(QWidget):
                     kv[k.strip().upper()] = value
         if not kv:
             return
+        self._device_config = kv
+        self._device_config_at = time.monotonic()
         if self._motor_req is None or "PROF" in kv:
             self._cfg_wait_until = 0.0
         mapping = {"CURKP": "curkp", "CURKI": "curki", "CURBW": "curbw",
@@ -605,6 +642,33 @@ class MainWindow(QWidget):
         self.statusbar.flash(msg)
         if self._last_fault and (self._last_fault & PHASE_OC_ISR):
             self._show_phase_trip(kv)
+
+    def _apply_device_status(self, line):
+        if not line.startswith("$FOCSW"):
+            return
+        fields = {}
+        body = line.split(",", 1)[1] if "," in line else ""
+        for part in body.split(","):
+            if "=" not in part:
+                continue
+            key, value = part.split("=", 1)
+            fields[key.strip().upper()] = value.strip()
+        try:
+            status = int(fields["STATUS"], 0)
+            errors = int(fields["ERRORS"], 0)
+            armed = int(fields["ARM"])
+            switched_on = int(fields["ON"])
+            reached = int(fields["REACH"])
+        except (KeyError, ValueError):
+            return
+        self._device_status = {
+            "status": status,
+            "errors": errors,
+            "armed": armed,
+            "on": switched_on,
+            "reached": reached,
+        }
+        self._device_status_at = time.monotonic()
 
     def _show_phase_trip(self, kv):
         keys = ("OCIA", "OCIB", "OCIC", "OCLIM", "OCPROF", "OCFR", "OCVR")
@@ -786,12 +850,12 @@ class MainWindow(QWidget):
         self.btn_record.setText("● 记录波形")
         self.btn_record.setStyleSheet("")
         if not was:
-            return
+            return None
         if self.recorder.count == 0:
             if notify:
                 self.statusbar.flash("没有录到数据")
-            return
-        self._save_record(auto=auto, notify=notify)
+            return None
+        return self._save_record(auto=auto, notify=notify)
 
     def _save_record(self, auto=False, notify=True):
         path = os.path.join(default_dir(), make_filename())
@@ -833,7 +897,8 @@ class MainWindow(QWidget):
         return {
             "生成": time.strftime("%Y-%m-%d %H:%M:%S"),
             "端口": port,
-            "采样率": "%g Hz" % self.fs,
+            "采样率": "%.1f Hz" % self.recorder.fs,
+            "目标采样率": "%g Hz" % self.fs,
             "样本数": "%d" % self.recorder.count,
             "时长": "%.3f s" % self.recorder.duration(),
             "运行模式": mode,
@@ -846,6 +911,8 @@ class MainWindow(QWidget):
                 parameter_value("curbw"), parameter_value("velkp"),
                 parameter_value("velki"), parameter_value("poskp"),
             ),
+            **({"测试流程": self._record_context}
+               if getattr(self, "_record_context", None) else {}),
         }
 
     def _on_vis_changed(self):
@@ -967,6 +1034,8 @@ class MainWindow(QWidget):
             self.statusbar.flash("串口通信中断，已停止发送心跳")
         for line in self.io.poll_config():
             self._apply_device_config(line)
+        for line in self.io.poll_status():
+            self._apply_device_status(line)
         if self._cfg_wait_until and time.monotonic() > self._cfg_wait_until:
             self._cfg_wait_until = 0.0
             if self._motor_req is not None:
@@ -986,6 +1055,7 @@ class MainWindow(QWidget):
             for vals in frames:
                 self.store.append(vals)
         if frames:
+            self._last_waveform_at = time.monotonic()
             self._update_fault(frames[-1])
             self.plot_top.update()
             self.plot_main.update()

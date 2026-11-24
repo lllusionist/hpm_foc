@@ -21,7 +21,8 @@ class Recorder:
         # 事件: (t_sec, 命令名, 渲染文本)
         self.events = []
         self.count = 0
-        self.start_wall = None
+        self.start_monotonic = None
+        self.elapsed = None
 
     # ---------- 控制 ----------
     def start(self, fs=None):
@@ -32,19 +33,32 @@ class Recorder:
         self.events = []
         self.count = 0
         self.active = True
-        self.start_wall = time.time()
+        self.start_monotonic = time.monotonic()
+        self.elapsed = None
 
     def stop(self):
+        if not self.active:
+            return
+        elapsed = self.duration()
         self.active = False
+        self.elapsed = elapsed
+        if elapsed > 0.0 and self.count > 1:
+            self.fs = (self.count - 1) / elapsed
 
     def is_active(self):
         return self.active
 
     def duration(self):
+        if self.active and self.start_monotonic is not None:
+            return max(0.0, time.monotonic() - self.start_monotonic)
+        if self.elapsed is not None:
+            return self.elapsed
         return self.count / self.fs if self.fs > 0 else 0.0
 
     def _now(self):
-        return self.count / self.fs if self.fs > 0 else 0.0
+        if self.start_monotonic is None:
+            return 0.0
+        return max(0.0, time.monotonic() - self.start_monotonic)
 
     # ---------- 写入 ----------
     def append(self, vals):

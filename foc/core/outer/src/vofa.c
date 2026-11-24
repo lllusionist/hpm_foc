@@ -89,7 +89,7 @@ static bool vofa_send_config(void)
 /* 批量发送 */
 /* USB CDC 约 1000 包/s: ADC 分频采样入环形缓冲, 任务每 1ms 打包,
  * 有效采样率与 USB 包率解耦 */
-#define VOFA_NCH 25
+#define VOFA_NCH 31
 #define VOFA_RING 64 /* 环形缓冲样本数 */
 #define VOFA_BATCH_MAX (MAX_BUFFER_SIZE / (VOFA_NCH * 4 + 4))
 
@@ -150,6 +150,12 @@ static void vofa_snapshot(float *d)
 	d[22] = pos_target;		     /* 机械目标角 (rad) */
 	d[23] = pos_actual;		     /* 机械实际角 (rad) */
 	d[24] = pos_error;		     /* 跟随误差 (rad) */
+	d[25] = FOC.nfo_phase;	     /* NFO+PLL 估算电角度 (rad) */
+	d[26] = FOC.nfo_phase_vel;	 /* NFO+PLL 估算电角速度 (rad/s) */
+	d[27] = FOC.nfo_phase_error;	 /* NFO角度减编码器角度 (rad) */
+	d[28] = FOC.nfo_flux;	     /* NFO估算磁链幅值 (Wb) */
+	d[29] = FOC.nfo_valid;	     /* NFO有效且与编码器角度一致 */
+	d[30] = FOC.nfo_flux_phase; /* NLFO磁链向量原始角度 (rad) */
 }
 
 /* 由 ADC 中断按分频调用 */
