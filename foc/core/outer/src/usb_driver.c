@@ -125,6 +125,62 @@ void USB_parse_frame(UsbFrame *frame)
 		foc_request_stage(IDLE);
 		break;
 
+	/* 无感启动: 内部完成 失能检查 -> 状态机启动 -> NFO 重播种 -> 请求 RUN.
+	 * 失败时 sl_state 保持 0, 上位机可据此判断 (不在这里 printf: 中断上下文). */
+	case USB_CMD_SENSORLESS_START:
+		if (!Config.calib_valid) {
+			Controller.enable_refused_pending = true;
+			break;
+		}
+		(void)foc_sensorless_start();
+		break;
+
+	case USB_CMD_SENSORLESS_ABORT:
+		foc_sensorless_abort();
+		break;
+
+	/* 无感参数在线调整: 只能在 IDLE 时改, 改完重算状态机 */
+	case USB_CMD_SL_ALIGN_CURRENT:
+		(void)foc_sensorless_set_param(0,
+					       data_to_float(&frame->data[0]));
+		break;
+	case USB_CMD_SL_IF_CURRENT:
+		(void)foc_sensorless_set_param(1,
+					       data_to_float(&frame->data[0]));
+		break;
+	case USB_CMD_SL_IF_START_HZ:
+		(void)foc_sensorless_set_param(2,
+					       data_to_float(&frame->data[0]));
+		break;
+	case USB_CMD_SL_IF_RAMP:
+		(void)foc_sensorless_set_param(3,
+					       data_to_float(&frame->data[0]));
+		break;
+	case USB_CMD_SL_HANDOVER_HZ:
+		(void)foc_sensorless_set_param(4,
+					       data_to_float(&frame->data[0]));
+		break;
+	case USB_CMD_SL_HANDOVER_ANGLE:
+		(void)foc_sensorless_set_param(5,
+					       data_to_float(&frame->data[0]));
+		break;
+	case USB_CMD_SL_TIMEOUT:
+		(void)foc_sensorless_set_param(6,
+					       data_to_float(&frame->data[0]));
+		break;
+	case USB_CMD_SL_ALIGN_TIME:
+		(void)foc_sensorless_set_param(7,
+					       data_to_float(&frame->data[0]));
+		break;
+	case USB_CMD_SL_HANDOVER_CURRENT:
+		(void)foc_sensorless_set_param(8,
+					       data_to_float(&frame->data[0]));
+		break;
+	case USB_CMD_SL_TAPER_HZ:
+		(void)foc_sensorless_set_param(9,
+					       data_to_float(&frame->data[0]));
+		break;
+
 	/* 故障锁存后必须先禁用再发 0x26 清除, 才能重新使能 */
 	case USB_CMD_CLEAR_FAULT:
 		foc_request_fault_clear();
@@ -218,6 +274,105 @@ void USB_parse_frame(UsbFrame *frame)
 	case USB_CMD_GET_STATUSWORD:
 		vofa_request_statusword();
 		break;
+
+	/* 波形按需上传: 掩码直接按 4 字节原样解释 (不能用 float 转换,
+	 * 0xFFFFFFFF 会被解析成 NaN, 转 uint32 是未定义行为) */
+	case USB_CMD_VOFA_MASK_LO: {
+		uint32_t bits;
+
+		memcpy(&bits, frame->data, sizeof(bits));
+		vofa_set_channel_mask(0U, bits);
+		break;
+	}
+	case USB_CMD_VOFA_MASK_HI: {
+		uint32_t bits;
+
+		memcpy(&bits, frame->data, sizeof(bits));
+		vofa_set_channel_mask(1U, bits);
+		break;
+	}
+	case USB_CMD_VOFA_MASK_RESET:
+		vofa_reset_channel_mask();
+		break;
+
+	case USB_CMD_SET_VSRC: {
+		float v = data_to_float(&frame->data[0]);
+
+		if (!isfinite(v))
+			break;
+		foc_set_vsrc_measured(v > 0.5f ? 1U : 0U);
+		break;
+	}
+
+	case USB_CMD_SET_VSRC_TAU: {
+		float v = data_to_float(&frame->data[0]);
+
+		if (!isfinite(v))
+			break;
+		foc_set_vsrc_tau(v * 1e-3f); /* 上传单位 ms, 内部存秒 */
+		break;
+	}
+
+	case USB_CMD_SET_FLUX_LINKAGE: {
+		float v = data_to_float(&frame->data[0]);
+
+		if (!isfinite(v))
+			break;
+		(void)foc_set_flux_linkage(v * 1e-3f); /* 上传单位 mWb */
+		break;
+	}
+
+	case USB_CMD_SET_DEAD_NS: {
+		float v = data_to_float(&frame->data[0]);
+
+		if (!isfinite(v))
+			break;
+		foc_set_dead_comp_ns(v);
+		break;
+	}
+
+	/* 软件限流 (A). 只夹 dq 给定与速度环积分, 不动硬件过流门限.
+	 * 无感接管调试专用: 压到 2.5A 后即使角度跑偏也撞不到 12A 硬门限.
+	 * 上限取 protect_over_current 的 90%, 保证它始终低于硬件保护. */
+	case USB_CMD_SET_CURRENT_LIMIT: {
+		float v = data_to_float(&frame->data[0]);
+		float hi = Config.protect_over_current * 0.9f;
+
+		if (!isfinite(v) || (hi < 0.5f))
+			break;
+		if (v < 0.5f)
+			v = 0.5f;
+		else if (v > hi)
+			v = hi;
+		Config.current_limit = v;
+		break;
+	}
+
+	case USB_CMD_TRACE_ARM:
+		foc_trace_arm();
+		break;
+
+	case USB_CMD_TRACE_DUMP:
+		vofa_request_trace();
+		break;
+
+	case USB_CMD_SL_OPENLOOP: {
+		float v = data_to_float(&frame->data[0]);
+
+		if (!isfinite(v))
+			break;
+		foc_sensorless_set_openloop_ticks(v);
+		break;
+	}
+
+	case USB_CMD_SL_OPENLOOP_IQ: {
+		float v = data_to_float(&frame->data[0]);
+
+		if (!isfinite(v))
+			break;
+		foc_sensorless_set_openloop_iq(v);
+		break;
+	}
 
 	// A/B 调试开关: 本函数在 USB 中断里跑, 不打 printf
 	case USB_CMD_SET_ANTICOG:

@@ -49,6 +49,20 @@ class TestChannelModel(unittest.TestCase):
             ("nfo_valid", "NFO有效且与编码器角度一致", ""),
             ("nfo_flux_phase", "NLFO磁链向量原始角度", "rad"),
         ])
+        self.assertEqual([c[:3] for c in CHANNELS[31:39]], [
+            ("nfo_valpha", "NFO输入α轴电压", "V"),
+            ("nfo_vbeta", "NFO输入β轴电压", "V"),
+            ("duty_a_base", "补偿前A相基准占空比", ""),
+            ("duty_b_base", "补偿前B相基准占空比", ""),
+            ("duty_c_base", "补偿前C相基准占空比", ""),
+            ("duty_a_comp", "补偿后A相实际占空比", ""),
+            ("duty_b_comp", "补偿后B相实际占空比", ""),
+            ("duty_c_comp", "补偿后C相实际占空比", ""),
+        ])
+        self.assertEqual(CHANNELS[51][:3],
+                         ("control_phase", "电流环实际控制角", "rad"))
+        self.assertEqual(CHANNELS[52][:3],
+                         ("nfo_reversal_active", "桥接角来源0关1编码器2NFO3模型", ""))
         self.assertEqual(FAULT_TEXT[0], "无")
 
     def test_reads_c_block_comment_on_fast_overcurrent_code(self):

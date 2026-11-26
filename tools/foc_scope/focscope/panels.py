@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """界面组件: 标题栏 / 左侧控制面板 / 右侧数据面板 / 底部状态栏 / 通道设置对话框."""
+from time import monotonic
+
 from PySide6.QtCore import Qt, Signal, QRectF, QPointF
 from PySide6.QtGui import QColor, QPainter, QPixmap, QPen, QBrush, QFont, QIcon
 from PySide6.QtWidgets import (
@@ -699,6 +701,7 @@ class StatusBarWidget(QFrame):
         self.lbl_stat = QLabel("")
         self.lbl_stat.setStyleSheet("color:%s;background:transparent;" % theme.FG_DIM)
         lay.addWidget(self.lbl_stat)
+        self._message_until = 0.0
 
     def _sep(self):
         s = QFrame()
@@ -715,10 +718,12 @@ class StatusBarWidget(QFrame):
         self.lbl_io.setText("TX %d B   RX %d B" % (tx, rx))
 
     def set_stats(self, fs, fps, dropped):
-        self.lbl_stat.setText("采样 %.0f Hz · %.0f 帧/s · 丢帧 %d" % (fs, fps, dropped))
+        if monotonic() >= self._message_until:
+            self.lbl_stat.setText("采样 %.0f Hz · %.0f 帧/s · 丢帧 %d" % (fs, fps, dropped))
 
     def flash(self, text):
-        """非模态的瞬时提示 (会被下一次统计刷新覆盖)."""
+        """留出阅读时间，再恢复显示串口统计。"""
+        self._message_until = monotonic() + 4.0
         self.lbl_stat.setText(text)
 
 

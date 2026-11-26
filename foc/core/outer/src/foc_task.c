@@ -13,17 +13,31 @@ extern volatile uint32_t g_wdg_adc_cnt;
  * 会静默出错. 加编译期检查让改错时直接报错. */
 _Static_assert(configTICK_RATE_HZ == 10000,
 	       "tick rate changed: check ENCODER_HALF_TICKS / Task_FOC delay");
-_Static_assert(ENCODER_HALF_TICKS == 1,
-	       "encoder half tick != 1: ENCODER_TASK_HZ or tick rate changed");
+_Static_assert(ENCODER_HALF_TICKS == 2,
+	       "encoder half tick != 2: ENCODER_TASK_HZ or tick rate changed");
 
 static tFSM sFSM;
 
 #define HEARTBEAT_TIMEOUT_MS (500U)
 static volatile TickType_t s_last_heartbeat_tick;
+static volatile uint32_t s_heartbeat_count;
 
 void foc_heartbeat_from_isr(void)
 {
 	s_last_heartbeat_tick = xTaskGetTickCountFromISR();
+	s_heartbeat_count++;
+}
+
+uint32_t foc_heartbeat_count(void)
+{
+	return s_heartbeat_count;
+}
+
+uint32_t foc_heartbeat_age_ms(void)
+{
+	TickType_t age_ticks = xTaskGetTickCount() - s_last_heartbeat_tick;
+	return (uint32_t)(((uint64_t)age_ticks * 1000U) /
+			  (uint32_t)configTICK_RATE_HZ);
 }
 
 static bool heartbeat_timed_out(void)
@@ -41,14 +55,15 @@ static volatile bool s_clear_fault_pending;
 /* 故障请求优先: 置位后非故障请求被拒绝, 直到 foc_clear_fault_req() */
 static volatile uint8_t s_fault_req = 0;
 
-void foc_request_stage(tFSMState state)
+bool foc_request_stage(tFSMState state)
 {
 	/* 故障触发的请求 (IDLE) 优先于上位机的 RUN/CALIBRATION 请求.
 	 * s_fault_req 置位后, 只有 IDLE 请求能通过; 其它请求被丢弃. */
 	if (s_fault_req && state != IDLE)
-		return;
+		return false;
 	s_req = state;
 	s_req_valid = 1;
+	return true;
 }
 
 /* 由 foc_check_and_trip 调用: 故障关断后锁定请求槽 */
@@ -118,6 +133,8 @@ static void enter_state(tFSMState state)
 		break;
 	case RUN:
 		CONTROLLER_reset();
+		/* reset 之后补取"使能前下发"的指令, 顺序必须在这里确定下来 */
+		CONTROLLER_apply_pending();
 		/* 每次进入 RUN 都开始计时，包括从未收到心跳的情况。 */
 		taskENTER_CRITICAL();
 		s_last_heartbeat_tick = xTaskGetTickCount();
@@ -244,10 +261,14 @@ static void foc_check_and_trip(void)
 	if (FOC.adc_ibus_missed >= 3U)
 		fault |= FOC_FAULT_ADC;
 
-	/* 编码器停更检测: phase_seq 应每 200µs (5kHz) 递增,
+	/* 编码器停更检测: phase_seq 应每 400µs (2.5kHz) 递增,
 	 * 超过 5ms 没变说明 SPI/DMA 链路断了 */
 	if (encoder.phase_seq != last_phase_seq) {
 		last_phase_seq = encoder.phase_seq;
+		last_seq_tick = xTaskGetTickCount();
+	} else if (foc_sensorless_active()) {
+		/* 无感运行期间编码器可能根本没接: 刷新计时基准,
+		 * 否则运行到一半会被停更判据踢掉。 */
 		last_seq_tick = xTaskGetTickCount();
 	} else if ((xTaskGetTickCount() - last_seq_tick) >
 		   pdMS_TO_TICKS(ENCODER_SEQ_TIMEOUT_MS)) {
@@ -257,6 +278,10 @@ static void foc_check_and_trip(void)
 	/* ISR 级硬限幅已关断并置码, 任务只需补做状态切换 */
 	if (FOC.fault_code & FOC_FAULT_PHASE_OC_ISR)
 		fault |= FOC_FAULT_PHASE_OC_ISR;
+
+	/* 无感启动失败/接管后失锁: ISR 已关断, 这里补做状态机切换 */
+	if (FOC.fault_code & FOC_FAULT_SENSORLESS)
+		fault |= FOC_FAULT_SENSORLESS;
 
 	if (fault != FOC_FAULT_NONE) {
 		/* 先关断再打印: printf 走阻塞 UART, 一行约 5ms.
@@ -350,6 +375,14 @@ static void Task_FOC(void *argument)
 			if (sFSM.state == IDLE && !FOC.is_armed) {
 				FOC.fault_code = FOC_FAULT_NONE;
 				FOC.statusword.errors.errors_code = 0;
+				/* 必须同时解锁请求槽: foc_fault_request() 置了
+				 * s_fault_req, 它会**丢弃所有非 IDLE 请求**。少了
+				 * 这一句, 清完故障后上位机再发 SL_START 仍然被
+				 * foc_request_stage 丢掉, 表现为"故障码已经是 0 但
+				 * 电机就是起不来"(2026-11-25 实机遇到)。
+				 * 只在 IDLE 且未使能时解锁, 保证故障真正处理完
+				 * 之前不会被新的 RUN 请求绕过。 */
+				foc_clear_fault_req();
 			}
 		}
 

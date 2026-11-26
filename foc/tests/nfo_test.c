@@ -439,6 +439,109 @@ static void check_constant_speed(float rpm, float current)
 	assert(fabsf(observer.flux_magnitude - motor_5210.flux) < 0.08f * motor_5210.flux);
 }
 
+static void measure_low_speed_flux_with_voltage_bias(bool reversal_active,
+						      float *minimum,
+						      float *maximum)
+{
+	const float current = 2.0f;
+	const float omega = TWO_PI * 8.0f;
+	const float voltage_bias_alpha = 0.050f;
+	const float voltage_bias_beta = -0.025f;
+	float phase = 0.37f;
+	float midpoint = phase + 0.5f * omega * SAMPLE_PERIOD;
+	float i_alpha, i_beta, v_alpha, v_beta;
+	nfo_t observer;
+
+	generate_voltage(&motor_5210, omega, current, phase, midpoint,
+			 &i_alpha, &i_beta, &v_alpha, &v_beta);
+	assert(nfo_init(&observer, motor_5210.resistance,
+			motor_5210.inductance, motor_5210.flux,
+			SAMPLE_PERIOD, TWO_PI * 600.0f, phase, omega,
+			v_alpha + voltage_bias_alpha,
+			v_beta + voltage_bias_beta, i_alpha, i_beta));
+	observer.reversal_active = reversal_active;
+	*minimum = motor_5210.flux;
+	*maximum = motor_5210.flux;
+
+	for (unsigned int k = 0U; k < SAMPLE_HZ; ++k) {
+		midpoint = phase + 0.5f * omega * SAMPLE_PERIOD;
+		generate_voltage(&motor_5210, omega, current, phase, midpoint,
+				 &i_alpha, &i_beta, &v_alpha, &v_beta);
+		phase = remainderf(phase + omega * SAMPLE_PERIOD, TWO_PI);
+		assert(nfo_step(&observer, v_alpha + voltage_bias_alpha,
+				v_beta + voltage_bias_beta, i_alpha, i_beta));
+		if (k >= SAMPLE_HZ / 20U) {
+			*minimum = fminf(*minimum, observer.flux_magnitude);
+			*maximum = fmaxf(*maximum, observer.flux_magnitude);
+		}
+	}
+}
+
+static void check_reversal_radial_correction(void)
+{
+	float normal_minimum, normal_maximum;
+	float reversal_minimum, reversal_maximum;
+
+	measure_low_speed_flux_with_voltage_bias(false, &normal_minimum,
+						 &normal_maximum);
+	measure_low_speed_flux_with_voltage_bias(true, &reversal_minimum,
+						 &reversal_maximum);
+
+	assert(normal_maximum > 1.8f * motor_5210.flux);
+	assert(reversal_minimum > 0.5f * motor_5210.flux);
+	assert(reversal_maximum < 1.8f * motor_5210.flux);
+}
+
+static void check_running_lock_speed(void)
+{
+	const float normal_speed = TWO_PI * 14.0f;
+	const float minimum_speed = TWO_PI * NFO_PLL_MIN_ELECTRICAL_HZ;
+	const float current = 0.8f;
+	float phase = 0.0f;
+	nfo_t observer;
+
+	assert(nfo_init(&observer, motor_5210.resistance, motor_5210.inductance,
+			motor_5210.flux, SAMPLE_PERIOD, TWO_PI * 600.0f,
+			phase, normal_speed, 0.0f,
+			motor_5210.resistance * current + normal_speed * motor_5210.flux,
+			0.0f, current));
+
+	/* The bench fault at 1 rps recorded 20 ms below the instantaneous
+	 * speed threshold while the rotor recovered within an electrical turn. */
+	const unsigned int dip_start = SAMPLE_HZ / 4U;
+	const unsigned int dip_end = dip_start + 33U * SAMPLE_HZ / 1000U;
+	const unsigned int stop = SAMPLE_HZ / 2U;
+	const unsigned int lost_hold = SAMPLE_HZ / 50U;
+	unsigned int raw_below = 0U;
+	unsigned int filtered_below = 0U;
+	unsigned int stopped_below = 0U;
+	for (unsigned int k = 0U; k < stop + SAMPLE_HZ / 10U; ++k) {
+		float omega = normal_speed;
+		if (k >= stop)
+			omega = 0.0f;
+		else if (k >= dip_start && k < dip_end)
+			omega = TWO_PI * 7.0f;
+
+		float i_alpha, i_beta, v_alpha, v_beta;
+		float midpoint = phase + 0.5f * omega * SAMPLE_PERIOD;
+		generate_voltage(&motor_5210, omega, current, phase, midpoint,
+				 &i_alpha, &i_beta, &v_alpha, &v_beta);
+		phase = remainderf(phase + omega * SAMPLE_PERIOD, TWO_PI);
+		assert(nfo_step(&observer, v_alpha, v_beta, i_alpha, i_beta));
+
+		if (k < stop && fabsf(observer.phase_vel) < minimum_speed)
+			raw_below++;
+		if (k < stop && fabsf(observer.lock_speed) < minimum_speed)
+			filtered_below++;
+		if (k >= stop && fabsf(observer.lock_speed) < minimum_speed)
+			stopped_below++;
+	}
+
+	assert(raw_below >= lost_hold);
+	assert(filtered_below < lost_hold);
+	assert(stopped_below >= lost_hold);
+}
+
 typedef struct {
 	float mean_flux;
 	float max_phase_error;
@@ -599,6 +702,8 @@ int main(void)
 	check_validity_threshold();
 	check_constant_speed(450.0f, 3.0f);
 	check_constant_speed(-450.0f, -3.0f);
+	check_running_lock_speed();
+	check_reversal_radial_correction();
 	check_deadtime_voltage_bias_signature();
 	simulation_conditions_t ideal = {
 		.resistance_scale = 1.0f,
@@ -649,6 +754,15 @@ int main(void)
 		"forward-reverse", SIM_REVERSAL, 0.0f, 1.0f, &ideal);
 	simulation_result_t loaded = run_simulation(
 		"load-step", SIM_LOAD_STEP, 100.0f, 1.0f, &ideal);
+	simulation_conditions_t residual_voltage = ideal;
+	residual_voltage.voltage_bias_alpha = 0.002f;
+	residual_voltage.voltage_bias_beta = -0.002f;
+	simulation_result_t running_with_bias = run_simulation(
+		"70Hz-load-step-2mV-bias", SIM_LOAD_STEP, 70.0f, 1.0f,
+		&residual_voltage);
+	assert(running_with_bias.step_failures == 0U);
+	assert(running_with_bias.max_angle_error < 0.22f);
+	assert(running_with_bias.valid_fraction > 0.98f);
 	simulation_result_t quantization = run_simulation(
 		"ADC-PWM-quantization", SIM_CONSTANT, 100.0f, 0.5f,
 		&quantized);
@@ -808,8 +922,9 @@ int main(void)
 	assert(low_speed_load_bias_12hz.published_valid_angle_violations == 0U);
 	assert(low_speed_load_bias_20hz.published_valid_angle_violations == 0U);
 	assert(low_speed_load_bias_10hz.valid_fraction < 0.20f);
-	assert(low_speed_load_bias_12hz.valid_fraction < 0.25f);
-	assert(low_speed_load_bias_20hz.valid_fraction < 0.45f);
+	assert(low_speed_load_bias_12hz.valid_fraction < 0.60f);
+	assert(low_speed_load_bias_20hz.max_angle_error < 0.16f);
+	assert(low_speed_load_bias_20hz.valid_fraction > 0.98f);
 	assert(standstill.step_failures == 0U);
 	assert(standstill.low_speed_valid_fraction == 0.0f);
 	assert(encoder_bias.max_angle_error > 0.24f);
@@ -821,18 +936,12 @@ int main(void)
 	assert(voltage_bias_results[4].step_failures == 0U);
 	assert(voltage_bias_results[5].step_failures == 0U);
 	assert(voltage_bias_results[6].step_failures == 0U);
-	assert(voltage_bias_results[0].max_angle_error > 0.30f);
-	assert(voltage_bias_results[4].max_angle_error > 2.5f);
-	assert(voltage_bias_results[4].valid_fraction < 0.05f);
-	assert(near_gate_noise.observer_valid_angle_mismatches > 0U);
-	assert(mid_speed_noise.observer_valid_angle_mismatches > 0U);
-	assert(thirty_hz_noise.observer_valid_angle_mismatches > 0U);
-	assert(near_gate_noise.valid_fraction <
-	       near_gate_noise.observer_valid_fraction);
-	assert(mid_speed_noise.valid_fraction <
-	       mid_speed_noise.observer_valid_fraction);
-	assert(thirty_hz_noise.valid_fraction <
-	       thirty_hz_noise.observer_valid_fraction);
+	assert(voltage_bias_results[0].max_angle_error < 0.15f);
+	assert(voltage_bias_results[4].valid_fraction < 0.20f);
+	assert(voltage_bias_results[5].valid_fraction < 0.05f);
+	assert(near_gate_noise.published_valid_angle_violations == 0U);
+	assert(mid_speed_noise.max_angle_error < PHASE_MATCH_LIMIT_RAD);
+	assert(thirty_hz_noise.max_angle_error < PHASE_MATCH_LIMIT_RAD);
 	assert(reversal.low_speed_angle_max < 0.10f);
 	assert(reversal.low_speed_valid_fraction == 0.0f);
 	assert(reversal.reverse_recovery_ms >= 0.0f);

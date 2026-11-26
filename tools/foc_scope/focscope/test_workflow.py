@@ -132,6 +132,9 @@ class NfoTestDialog(QDialog):
     def prepare(self):
         if self._running:
             return
+        if self.main._nfo_busy():
+            self.status.setText("请先失能，再准备并行观测测试。")
+            return
         if not self.main.io.is_open() or self.main.io.link_lost or self.main.demo:
             self.status.setText("请先连接真实驱动器。")
             self.start_button.setEnabled(False)
@@ -156,7 +159,10 @@ class NfoTestDialog(QDialog):
         self.main.clear_data()
         for name in ("phase", "phase_vel", "vel", "vel_set", "Iq", "Iq_set",
                      "nfo_phase", "nfo_phase_vel", "nfo_phase_error",
-                     "nfo_flux", "nfo_valid", "nfo_flux_phase"):
+                     "nfo_flux", "nfo_valid", "nfo_flux_phase",
+                     "nfo_valpha", "nfo_vbeta",
+                     "duty_a_base", "duty_b_base", "duty_c_base",
+                     "duty_a_comp", "duty_b_comp", "duty_c_comp"):
             channel = index_of(name)
             if channel is not None:
                 self.main.model.set_shown(channel, True)
@@ -280,6 +286,9 @@ class NfoTestDialog(QDialog):
 
     def start_test(self):
         if self._running:
+            return
+        if self.main._nfo_busy():
+            self.status.setText("请先失能，再开始并行观测测试。")
             return
         errors, minimum = self._preflight()
         if errors:
@@ -471,6 +480,7 @@ class NfoTestDialog(QDialog):
         ]
         for control in controls:
             control.setEnabled(not locked)
+        self.main._refresh_nfo_controls()
 
     def closeEvent(self, event):
         if self._running:

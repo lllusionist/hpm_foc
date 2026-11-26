@@ -20,8 +20,33 @@
 #define FOC_IBUS_SCALE \
 	((3.3f / 65536.0f) / (FOC_IBUS_SHUNT_OHM * FOC_IBUS_AMP_GAIN))
 
+/* VBUS 分压 = 16:1, 与相电压 (21:1) 不是同一个网络。
+ *
+ * 2026-11-25 12:38 台架实测判定: 同一母线电压下,
+ *   旧固件 (16:1) 读 24.30 V, 新固件 (21:1) 读 31.89 V,
+ *   31.89 / 24.30 = 1.3125 = 21/16 精确吻合 -> 16:1 才是对的。
+ * (24 V 母线读 24.3 V 也直接说明 16:1 正确。)
+ *
+ * 注意: 之前按"用户说 VBUS 也是 21:1"改成 21, 结果 Vbus 高估 31%,
+ * 会连带把 SVPWM 的 1.5/Vbus 归一化做小 24% (实际输出电压偏低)、
+ * 过压保护门限抬高。已回退到 16。
+ * 相电压那一路 (10k+10k+1k + C75 1µF) 的 21:1 由原理图确认, 保持不变。 */
 #define FOC_VBUS_DIVIDER (16.0f)
-#define FOC_VPHASE_DIVIDER (16.0f)
+
+/* VA/VB/VC 分压网络 (原理图 2026-11-25 核对):
+ *   相端 -- R84 10kΩ -- R91 10kΩ -- VA -- R99 1kΩ -- GND
+ *   VA 另有 D15 钳位到 VCC3V3, C75 1µF 对地滤波。
+ * 分压比 = (10k + 10k + 1k) / 1k = 21. 原值 16 是把 VBUS 的比值照抄过来,
+ * 会让三相电压读数偏低 16/21 = 24%, 实测电压路径与遥测都受影响。
+ * 等效源阻抗 = 20k ∥ 1k = 952Ω, τ = 952Ω × 1µF = 0.952ms, fc ≈ 167Hz
+ * —— 该 RC 在电机工作频段有明显幅相衰减, 见 tools/foc_vsrc_rc_eval.py。 */
+#define FOC_VPHASE_DIVIDER (21.0f)
+
+/* 相电压 RC 的时间常数: R_eq = 20k ∥ 1k = 952Ω, C = 1µF → 0.952 ms。
+ * 观测器若用实测电压, 必须做正交补偿 v_true = v·(1 + jωτ), 否则
+ * 8 rps(112Hz) 时电压滞后 34°, NFO 角差同样 34° (离线仿真 34.9°)。
+ * 电容容差通常 ±10~20%, 用 USB 0x68 在线扫 τ 标定后再固化。 */
+#define FOC_VSRC_TAU_S (0.952e-3f)
 
 /* 开环电压通道 (FOC_voltage: R/L 标定 + 电感注入) 里的死区补偿开关.
  *
@@ -43,8 +68,9 @@
 #define FOC_FAULT_UNDER_VOLTAGE (1u << 2) /* 母线欠压 */
 #define FOC_FAULT_ADC (1u << 3)          /* ADC / 采样异常 */
 #define FOC_FAULT_IBUS_OC (1u << 4)      /* 母线过流 */
-#define FOC_FAULT_PHASE_OC_ISR (1u << 5) /* 相过流硬限幅 (40kHz ISR 检测) */
+#define FOC_FAULT_PHASE_OC_ISR (1u << 5) /* 相过流硬限幅 (20kHz ISR 检测) */
 #define FOC_FAULT_ENCODER (1u << 6)      /* 编码器停更或错误率过高 */
+#define FOC_FAULT_SENSORLESS (1u << 7)   /* 无感启动超时/未锁相/接管后失锁 */
 
 typedef struct {
 	float ia;
@@ -128,6 +154,21 @@ typedef struct {
 	volatile float Vbus;
 	volatile float Vbus_filt;
 
+	/* 相电压原始码值: 由 PWM 同步硬件触发采集, ADC0 ISR 读取"上一 PWM
+	 * 周期已完成"的 ADC1 帧后发布, 供电流环换算成 αβ 电压喂观测器。
+	 * 因为 ADC1 队列比 ADC0 电流队列多一路, 该快照固定滞后电流一个
+	 * PWM 周期 (50µs), 不是严格同一时刻。FOC.Va/Vb/Vc 是 1kHz 任务
+	 * 换算的慢量, 只用于遥测/保护, 不能拿去做观测器输入。 */
+	volatile uint16_t va_raw;
+	volatile uint16_t vb_raw;
+	volatile uint16_t vc_raw;
+	volatile uint16_t vbus_raw;
+	volatile uint32_t vadc_frames;	/* 相电压帧计数 (判断队列是否在跑) */
+	volatile uint8_t vsrc_measured; /* 1=观测器用实测相电压, 0=占空比重建 */
+	volatile float vsrc_err;	/* 补偿后实测 vs 重建的 αβ 差 (V), 诊断用 */
+	volatile float vsrc_tau;	/* 实测电压 RC 补偿时间常数 (s), 0x68 可调 */
+	volatile float dead_comp_ns;	/* 死区补偿等效时间 (ns), 0x6A 可调 */
+
 	volatile float Iq;
 	volatile float Iq_filt;
 	volatile float Id;
@@ -161,6 +202,33 @@ typedef struct {
 	volatile float nfo_flux;        /* NFO估算磁链幅值 (Wb) */
 	volatile float nfo_valid;       /* NFO有效且与编码器角度相差不超过0.20rad */
 	volatile float nfo_flux_phase;  /* NLFO磁链向量原始角度 (rad), 未经PLL */
+	volatile float control_phase;   /* 当前送入电流环的电角度 (rad) */
+	volatile float nfo_reversal_active; /* 桥接角来源 0=关闭 1=编码器 2=NFO 3=模型 */
+
+	/* NFO 诊断遥测: 观测器实际收到的 αβ 电压 (由补偿前基准占空比重建),
+	 * 以及补偿前/后的 PWM 占空比, 用于验证死区补偿没有混入电机端电压模型。 */
+	volatile float nfo_valpha;   /* NFO 输入 α 轴电压 (V) */
+	volatile float nfo_vbeta;    /* NFO 输入 β 轴电压 (V) */
+	volatile float duty_a_base;  /* 补偿前 A 相基准占空比 (已钳位 0~0.96) */
+	volatile float duty_b_base;  /* 补偿前 B 相基准占空比 */
+	volatile float duty_c_base;  /* 补偿前 C 相基准占空比 */
+	volatile float duty_a_comp;  /* 补偿后 A 相实际占空比 (含死区补偿) */
+	volatile float duty_b_comp;  /* 补偿后 B 相实际占空比 */
+	volatile float duty_c_comp;  /* 补偿后 C 相实际占空比 */
+
+	/* 无感启动遥测 */
+	volatile float sl_state;     /* sensorless 状态机状态 (sl_state_t) */
+	volatile float sl_angle_err; /* |NFO角 - I-f强制角| (rad), 接管判据 */
+	volatile float sl_if_hz;     /* 当前 I-f 电频率 (Hz) */
+	volatile float sl_vel_diff;  /* NFO 电角速度 - I-f 强制角速度 的平滑值 */
+	volatile float sl_hold_cnt;  /* 接管判据连续满足拍数 */
+	volatile float sl_status;    /* 状态机失败原因 (sl_status_t) */
+	volatile float sl_ticks;     /* 状态机累计拍数 (用于判断超时) */
+
+	/* ADC 采样峰峰值诊断 (A): ISR 按 200ms 窗口统计原始码值的 min/max.
+	 * 遥测只有 200 Hz, 直接用遥测波形量不出来 (20 kHz 的噪声峰值会被漏掉),
+	 * 所以统计必须在固件里按满速做。 */
+	volatile float adc_pp[3];
 
 	volatile float Power_filt; /* 功率 (W) */
 	volatile float torque;	   /* 转矩估算 (N·m) */
@@ -200,6 +268,58 @@ void foc_set_resistance_voltage(float voltage);
 void foc_arm(void);
 void foc_disarm(void);
 void foc_init(void);
+
+/* ---- 无感启动 (sensorless) ----
+ * 启动链: 预定位 -> I-f 强拖 -> NFO 接管。运行期间角度源切到 NFO, 不再依赖
+ * 编码器; 编码器停更故障在运行期间被豁免 (见 foc_task.c)。
+ * 要求: 调用前电机必须处于失能/非 RUN 状态, 由本函数内部拉起。 */
+bool foc_sensorless_start(void);
+/* 最近一次无感启动请求结果: 0=已接受, 1=未初始化, 2=已使能,
+ * 3=状态机拒绝启动, 10+FSM状态=当前阶段不能启动, -1=尚无请求。 */
+int32_t foc_sensorless_start_result(void);
+/* 中止无感链并回到编码器角度源 (不改变使能状态)。 */
+void foc_sensorless_abort(void);
+/* 无感链是否在运行 (含 NFO)。 */
+bool foc_sensorless_active(void);
+/* 是否处于预定位/I-f 阶段 (此阶段 Id/Iq 由状态机直接给定)。 */
+bool foc_sensorless_override_idq(void);
+/* NFO 是否已接管角度。 */
+bool foc_sensorless_nfo_active(void);
+/* NFO 速度方向切换的低速过零窗口是否启用。 */
+bool foc_sensorless_reversal_active(void);
+/* 接管后是否还处在"稳定期" (前 200ms): 此时应保持 I-f 转速、
+ * 不做加速度前馈, 等观测器在 NFO 帧收敛后再加速。 */
+bool foc_sensorless_nfo_settling(void);
+/* 接管稳定期内应保持的转矩电流 (A): 取 I-f 接管段电流, 保证占空比
+ * 有差模、观测器的重建电压非零。 */
+float foc_sensorless_iq_hold(void);
+float foc_sensorless_id_cmd(void);
+float foc_sensorless_iq_cmd(void);
+/* NFO 接管后的机械转速 (rps), 供速度环做反馈。 */
+float foc_sensorless_speed_rps(void);
+
+/* 观测器的电压来源: 0 = 按占空比重建 (默认), 1 = PWM 同步实测相电压。
+ * 运行时切换 (不写 Flash, 避免动配置版本导致标定失效)。 */
+void foc_set_vsrc_measured(uint8_t on);
+uint8_t foc_get_vsrc_measured(void);
+/* 实测相电压 RC 补偿时间常数 (秒), 限幅 0.2~3 ms。台架用 0x68 扫 τ。 */
+void foc_set_vsrc_tau(float tau_s);
+/* 死区补偿等效时间 (ns), 限幅 0~2000。默认 PWM_DEAD_TIME_NS + 140。
+ * 低电感电机对死区敏感, 台架用 0x6A 微调, 不用重烧。 */
+void foc_set_dead_comp_ns(float ns);
+/* 在线设置磁链 λ(Wb): 只在失能时允许, 会复位观测器以重建 λ²/1/λ/径向增益。
+ * 调好后再发 0x3F 保存到 Flash。 */
+bool foc_set_flux_linkage(float wb);
+/* 在线调整无感参数 (仅在 IDLE 时允许, 运行中修改返回 false).
+ * id: 0=预定位电流 1=I-f 电流 2=I-f 起始频率 3=升频速率
+ *     4=接管频率 5=接管转速容差 6=超时拍数 7=预定位时间 */
+bool foc_sensorless_set_param(uint8_t id, float value);
+/* 接管后电流开环时长 (拍, 20kHz)。0 = 关掉开环、直接闭速度环;
+ * 默认 2000 (100ms)。用 0x6E 在线调, 扫这个值不必重烧。 */
+void foc_sensorless_set_openloop_ticks(float ticks);
+/* 开环段固定的 Iq (A), 默认 0.6。开环段没有速度反馈, 这个值要接近
+ * 实际负载转矩电流, 否则 100ms 内会明显掉速或超速。0x6F 在线调。 */
+void foc_sensorless_set_openloop_iq(float amp);
 /* ADC 中断回调: 由 adc.c 以原始码值调用, 不再直接写 FOC 结构体 */
 void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw);
 
@@ -207,6 +327,36 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw);
 void FOC_step_set_base(float base); /* 偏置电流 (小信号阶跃用) */
 void FOC_step_start(float amp);
 uint8_t FOC_step_state(void);	 /* 0=空闲 1=采集中 2=采完待发 */
+
+/* ===== 20 kHz 环形录波 (2026-11-25) =====
+ * 为什么需要: 200 Hz 遥测在接管后 145 ms 里只有 29 个点, 而观测器自激的
+ * 时间尺度就是几拍。台架已经看到"编码器稳在 8 rps 而 nfo_phase_vel 在
+ * 409~1081 之间振荡", 但看不到是哪一拍开始发散的。
+ *
+ * 用法: 进入 SL_NFO 时自动 arm; 也可 0x6C 手动 arm 抓 I-f。
+ * 环形覆盖最近 FOC_TRACE_LEN 拍，失能或保护关断时冻结，由 0x6D 上传。
+ *
+ * 通道 (12 个, 都是逐拍记录):
+ *   0 控制角 sl_angle      1 NFO 相位        2 编码器相位
+ *   3 i_alpha              4 i_beta          5 观测器输入 v_alpha
+ *   6 观测器输入 v_beta    7 nfo_phase_vel
+ *   8 NFO 速度反馈       9 NFO 失锁判定转速
+ *  10 估计磁链幅值      11 连续失效拍数
+ * 角度一律用 rad, 上位机自己转, 不做任何压缩 —— 压缩会让"是电压跳了还是
+ * 角度跳了"这种问题重新变成猜。 */
+#define FOC_TRACE_NCH 12U
+#define FOC_TRACE_LEN 1500U /* 75 ms @ 20 kHz */
+
+void foc_trace_arm(void);
+/* 定住环形缓冲: 状态机判失锁时调用, 之后缓冲内容不再变化,
+ * 保证 dump 出来的是"失锁前最近 FOC_TRACE_LEN 拍"。 */
+void foc_trace_freeze(void);
+void foc_trace_clear(void);
+uint8_t foc_trace_state(void);	 /* 0=空闲 1=采集中 2=采满待发 */
+uint16_t foc_trace_count(void);	 /* 有效拍数 (≤ FOC_TRACE_LEN) */
+/* 最旧样本在缓冲里的下标 (绕圈后非 0), 上位机按此 roll 还原时间顺序 */
+uint16_t foc_trace_start(void);
+const float *foc_trace_data(void); /* FOC_TRACE_LEN × FOC_TRACE_NCH */
 uint16_t FOC_step_count(void);	 /* 每通道采样点数 */
 uint16_t FOC_step_pre(void);	 /* 阶跃前预置点数 */
 const float *FOC_step_data(void); /* [Iq, ref, Vq] * count */

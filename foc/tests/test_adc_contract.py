@@ -8,6 +8,12 @@ FOC = (ROOT / "core/outer/src/foc.c").read_text(encoding="utf-8")
 TASK = (ROOT / "core/outer/src/foc_task.c").read_text(encoding="utf-8")
 CAL = (ROOT / "core/outer/src/foc_cal.c").read_text(encoding="utf-8")
 USB = (ROOT / "core/outer/src/usb_driver.c").read_text(encoding="utf-8")
+CTRL = (ROOT / "core/outer/src/foc_ctrl.c").read_text(encoding="utf-8")
+SL = (ROOT / "core/outer/src/sensorless.c").read_text(encoding="utf-8")
+FOC_H = (ROOT / "core/outer/inc/foc.h").read_text(encoding="utf-8")
+VOFA = (ROOT / "core/outer/src/vofa.c").read_text(encoding="utf-8")
+ENCODER = (ROOT / "core/outer/src/encoder.c").read_text(encoding="utf-8")
+USB_H = (ROOT / "core/outer/inc/usb_driver.h").read_text(encoding="utf-8")
 
 
 class AdcContractTests(unittest.TestCase):
@@ -85,17 +91,70 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("nfo_has_step && nfo_observer.valid", FOC)
         self.assertIn("fabsf(phase_vel) >=", FOC)
         self.assertIn("M_2PI * NFO_PLL_MIN_ELECTRICAL_HZ", FOC)
-        self.assertIn("fabsf(phase_error) <= FOC_NFO_PHASE_MATCH_LIMIT_RAD", FOC)
+        self.assertIn("fabsf(ctrl_error) <= FOC_NFO_PHASE_MATCH_LIMIT_RAD", FOC)
+        # 遥测角差必须与编码器真值比, 不能退化成"与控制角自比"的假指标;
+        # 且要降频 (atan2f/remainderf 每拍算会顶爆 20kHz ISR)
+        self.assertIn("wrap_pi_fast(nfo_observer.phase - encoder.phase)", FOC)
+        self.assertIn("s_flux_phase_div >= 100U", FOC)
         self.assertIn("nfo_has_step = true;", FOC)
 
+    def test_nfo_reversal_allows_only_a_phase_coherent_zero_speed_crossing(self):
+        lockable = FOC[
+            FOC.index("static bool foc_nfo_lockable"):
+            FOC.index("static void foc_nfo_update_reversal_state")
+        ]
+        reversal = FOC[
+            FOC.index("static void foc_nfo_update_reversal_state"):
+            FOC.index("/* 角差归一化到 [-pi, pi]")
+        ]
+
+        self.assertNotIn("NFO_REVERSAL_MIN_ELECTRICAL_HZ", lockable)
+        self.assertIn("NFO_PLL_MIN_ELECTRICAL_HZ", lockable)
+        self.assertIn("NFO_REVERSAL_MIN_PHASE_DOT", lockable)
+        self.assertLess(
+            lockable.index("phase_dot < NFO_REVERSAL_MIN_PHASE_DOT"),
+            lockable.index("return true;"),
+        )
+        self.assertLess(
+            lockable.index("return true;"),
+            lockable.index("NFO_PLL_MIN_ELECTRICAL_HZ"),
+        )
+        self.assertIn("g_nfo_reversal_active", reversal)
+        self.assertIn("g_nfo_reversal_relock_ticks", reversal)
+        self.assertIn("NFO_REVERSAL_RELOCK_TICKS", reversal)
+        self.assertIn("NFO_REVERSAL_RELOCK_ELECTRICAL_HZ", reversal)
+        self.assertIn("NFO_REVERSAL_MAX_TICKS", reversal)
+        self.assertIn("static volatile bool g_nfo_reversal_active", FOC)
+        self.assertIn("float bridge_target = Controller.vel_setpoint;", FOC)
+        self.assertIn("M_2PI * pole_pairs * bridge_target", FOC)
+        self.assertIn("NFO_REVERSAL_ACCEL_RPS_S (5.0f)", FOC)
+        self.assertIn(
+            "volatile float input_velocity",
+            (ROOT / "core/outer/inc/foc_ctrl.h").read_text(encoding="utf-8"),
+        )
+        ctrl_header = (ROOT / "core/outer/inc/foc_ctrl.h").read_text(
+            encoding="utf-8")
+        self.assertIn("volatile float vel_setpoint", ctrl_header)
+        self.assertIn("g_nfo_reversal_active ? g_nfo_reversal_elec_vel", FOC)
+        self.assertIn("NFO_REVERSAL_VEL_RAMP_LIMIT_RPS_S NFO_VEL_RAMP_LIMIT_RPS_S",
+                      CTRL)
+        self.assertIn("if (nfo_reversal_just_started || nfo_reversal_just_ended)",
+                      CTRL)
+        self.assertNotIn("iq_set = nfo_reversal_iq", CTRL)
+        self.assertNotIn("NFO_REVERSAL_TORQUE_A", CTRL)
+        self.assertIn("nfo_reversal ? 1.0f : NFO_VEL_KP_SCALE", CTRL)
+        self.assertIn("NFO_REVERSAL_VEL_RAMP_LIMIT_RPS_S", CTRL)
+
     def test_nfo_voltage_reconstruction_matches_pwm_output_polarity(self):
+        # 重建电压必须走 foc_vbus_safe() (Vbus 掉到 0 时回退标称值,
+        # 否则重建电压归零 -> 观测器磁链积分停住 -> NFO 失锁)
         self.assertRegex(
             FOC,
-            r"nfo_applied_voltage_alpha\s*=\s*-FOC\.Vbus_filt\s*\*",
+            r"nfo_pending_voltage_alpha\s*=\s*-foc_vbus_safe\(\)\s*\*",
         )
         self.assertRegex(
             FOC,
-            r"nfo_applied_voltage_beta\s*=\s*-FOC\.Vbus_filt\s*\*",
+            r"nfo_pending_voltage_beta\s*=\s*-foc_vbus_safe\(\)\s*\*",
         )
 
     def test_nfo_voltage_uses_pwm_duty_before_deadtime_compensation(self):
@@ -107,8 +166,168 @@ class AdcContractTests(unittest.TestCase):
             current_loop,
             r"float nfo_duty_a = CLAMP\(dtc_a, 0\.0f, 0\.96f\);"
             r"[\s\S]*?dtc_a -= dt_comp \* ca;"
-            r"[\s\S]*?nfo_applied_voltage_alpha = -FOC\.Vbus_filt"
+            r"[\s\S]*?nfo_pending_voltage_alpha = -foc_vbus_safe\(\)"
             r"\s*\*\s*\(2\.0f \* nfo_duty_a - nfo_duty_b - nfo_duty_c\)",
+        )
+
+    def test_nfo_current_sample_uses_the_completed_pwm_interval(self):
+        current_loop = FOC.split("static void foc_current(", 1)[1]
+        for axis, input_name in (("alpha", "obs_va"), ("beta", "obs_vb")):
+            use = current_loop.index(f"float {input_name} = nfo_applied_voltage_{axis};")
+            promote = current_loop.index(
+                f"nfo_applied_voltage_{axis} = nfo_pending_voltage_{axis};")
+            queue = current_loop.index(f"nfo_pending_voltage_{axis} = -foc_vbus_safe()")
+            self.assertLess(use, promote)
+            self.assertLess(promote, queue)
+            self.assertIn(f"FOC.nfo_v{axis} = {input_name};", current_loop)
+
+    def test_phase_voltage_uses_sw_trigger_not_pwm_hw_trigger(self):
+        """ADC1 的 4 路队列若与 ADC0 共用同一 TRGO, ISR 会读到正在写的帧,
+        快照会卡在旧值 (2026-11-25 实机: 三相电压恒定、std 0.2V)。"""
+        # 电流仍用 PWM 硬件触发 (TRG0A)
+        self.assertIn("TRGM_TRGOCFG_ADCX_PTRGI0A", ADC)
+        self.assertEqual(ADC.count("HPM_TRGM0_INPUT_SRC_PWM0_TRGO_0"), 1)
+        # 相电压不接 TRGM 硬件触发, 改为 ISR 隔拍软件触发
+        self.assertNotIn("TRGM_TRGOCFG_ADCX_PTRGI0B", ADC)
+        self.assertIn("void adc1_request_voltages", ADC)
+        self.assertIn("adc16_trigger_pmt_by_sw(HPM_ADC1, ADC1_TRIG_CH)", ADC)
+        self.assertEqual(ADC.count("adc16_pmt_config_t pmt_cfg = {0};"), 2)
+
+    def test_runtime_never_soft_triggers_the_hw_driven_voltage_queue(self):
+        """软件触发 TRG0B 会与 20kHz 硬件触发抢 DMA/完成标志 -> 撕裂帧。"""
+        midpoint = FOC[
+            FOC.index("bool foc_adc_midpoint") :
+            FOC.index("void foc_update_voltages")
+        ]
+        self.assertNotIn("adc1_read_all", midpoint)
+        self.assertIn("FOC.va_raw", midpoint)
+        self.assertIn("FOC.vadc_frames", midpoint)
+
+        update = FOC[
+            FOC.index("void foc_update_voltages") :
+            FOC.index("PWM 外设死区")
+        ]
+        self.assertNotIn("adc1_read_all", update)
+        self.assertIn("FOC.adc_voltage_missed++", update)
+        # 单帧校验失败要能自愈: 必须"连续 20ms 无新帧"才记一次,
+        # 不能每拍直接累计 (否则偶发丢帧 3ms 就误报 FOC_FAULT_ADC)
+        self.assertIn("stale_cnt", update)
+        self.assertIn("stale_cnt >= 20U", update)
+        # 母线码值要做合理性检查, 否则垃圾帧会把 Vbus_filt 拉到 0
+        self.assertIn("vbus_raw >= 8000U", update)
+        # 整个 foc.c 都不再直接调用软件触发读相电压
+        self.assertNotIn("adc1_read_all(&", FOC)
+
+        # 相电压: 软件触发 + 隔拍读取 (触发后 50µs 整帧才写完,
+        # 下一次触发在 100µs 后, DMA 缓冲绝对静止)
+        self.assertIn("adc1_request_voltages();", FOC)
+        self.assertIn("vdiv >= 2U", FOC)
+        latest = ADC[
+            ADC.index("bool adc1_latest_voltages") :
+            ADC.index("void adc_callback_set")
+        ]
+        self.assertIn("HPM_ADC1->TRG_CMPT_FLAG = (1U << ADC1_TRIG_CH);", latest)
+        self.assertIn("bad_voltage_frames++", latest)
+
+    def test_vsrc_switch_is_blended_and_never_resets_observer(self):
+        """0x67 可在 USB 中断随时下发; reset 观测器会让无感闭环判失锁关断。"""
+        setter = FOC[
+            FOC.index("void foc_set_vsrc_measured") :
+            FOC.index("uint8_t foc_get_vsrc_measured")
+        ]
+        self.assertNotIn("foc_nfo_reset()", setter)
+        self.assertIn("g_vsrc_target", setter)
+        self.assertIn("FOC_VSRC_BLEND_STEP", FOC)
+
+        current = FOC[
+            FOC.index("static void foc_current(") :
+            FOC.index("FOC.Iq = i_q;")
+        ]
+        self.assertIn("obs_va += g_vsrc_blend", current)
+        self.assertIn("obs_vb += g_vsrc_blend", current)
+        self.assertIn("hypotf(ca - obs_va", current)
+        self.assertIn("FOC_VMEAS_SIGN (+1.0f)", FOC)
+
+    def test_phase_voltage_divider_and_rc_compensation(self):
+        """原理图 10k+10k+1k → 21:1; R_eq∥C = 0.952ms, 观测器必须正交补偿。"""
+        header = (ROOT / "core/outer/inc/foc.h").read_text(encoding="utf-8")
+        self.assertIn("#define FOC_VPHASE_DIVIDER (21.0f)", header)
+        # VBUS 是 16:1 (台架实测), 与相电压 21:1 不是同一网络
+        self.assertIn("#define FOC_VBUS_DIVIDER (16.0f)", header)
+        self.assertIn("#define FOC_VSRC_TAU_S (0.952e-3f)", header)
+        self.assertIn("volatile float vsrc_tau;", header)
+
+        current = FOC[
+            FOC.index("static void foc_current(") :
+            FOC.index("FOC.Iq = i_q;")
+        ]
+        # v_true = v·(1+jωτ) 在 αβ 上展开成一次正交交叉项
+        self.assertIn("float wt = phase_vel * FOC.vsrc_tau;", current)
+        self.assertIn("float ca = ma - wt * mb;", current)
+        self.assertIn("float cb = mb + wt * ma;", current)
+        # 诊断必须比"补偿后"与重建, 不能拿补偿前的值比
+        self.assertIn("hypotf(ca - obs_va, cb - obs_vb)", current)
+
+        usb_h = (ROOT / "core/outer/inc/usb_driver.h").read_text(encoding="utf-8")
+        self.assertIn("#define USB_CMD_SET_VSRC_TAU 0x68", usb_h)
+        self.assertIn("foc_set_vsrc_tau(v * 1e-3f);", USB)
+
+    def test_online_tunables_avoid_reflash(self):
+        """台架要调的参数都得能在线改, 否则每改一次就多烧一轮固件。"""
+        usb_h = (ROOT / "core/outer/inc/usb_driver.h").read_text(encoding="utf-8")
+        for cmd in ("USB_CMD_SET_VSRC", "USB_CMD_SET_VSRC_TAU",
+                    "USB_CMD_SET_FLUX_LINKAGE", "USB_CMD_SET_DEAD_NS"):
+            self.assertIn(cmd, usb_h)
+        header = (ROOT / "core/outer/inc/foc.h").read_text(encoding="utf-8")
+        self.assertIn("volatile float dead_comp_ns;", header)
+        self.assertIn("bool foc_set_flux_linkage(float wb);", header)
+        # 死区补偿必须读在线量, 不能再用编译期宏, 否则在线改了不生效
+        self.assertNotIn("(float)DT_DEAD_NS * 1e-9f", FOC)
+        # 使用处读的是渐变后的当前值, 不是目标值 (突变会拉出大电流)
+        self.assertEqual(FOC.count("g_dead_ns_cur * 1e-9f"), 2)
+        self.assertIn("FOC_DEAD_NS_SLEW", FOC)
+        # 改 λ 必须复位观测器 (nfo_init 缓存了 λ²/1/λ/径向增益), 且仅失能时允许
+        i = FOC.index("bool foc_set_flux_linkage")
+        blk = FOC[i:i + 600]
+        self.assertIn("foc_nfo_reset();", blk)
+        self.assertIn("FOC.is_armed", blk)
+
+    def test_midpoint_fails_when_phase_voltage_queue_is_dead(self):
+        """ADC1 不出帧时 Va_midpoint 会被静默标成 0, 必须显式判失败。"""
+        midpoint = FOC[
+            FOC.index("bool foc_adc_midpoint") :
+            FOC.index("void foc_update_voltages")
+        ]
+        self.assertIn("const uint32_t frames0 = FOC.vadc_frames;", midpoint)
+        self.assertIn("FOC.vadc_frames == frames0", midpoint)
+
+    def test_abort_disarms_before_switching_angle_source(self):
+        """运行中 abort 若不先关断, 电流矢量会瞬间跳到陈旧的编码器角。"""
+        fn = FOC[
+            FOC.index("void foc_sensorless_abort") :
+            FOC.index("bool foc_sensorless_active")
+        ]
+        self.assertIn("disable_bldc_pwm_output();", fn)
+        self.assertIn("FOC.is_armed", fn)
+        self.assertNotIn("foc_disarm();", fn)  # 会经 foc_disarm 递归
+
+    def test_nfo_loss_detection_uses_quality_after_grace(self):
+        """数值有限但观测失效 (磁链越界 / 转速出范围) 也必须能判失锁。"""
+        seg = SL[SL.index("case SL_NFO:") :]
+        seg = seg[:1500]  # SL_NFO 分支本身约 40 行
+        self.assertIn("SL_NFO_GRACE_S", seg)
+        self.assertIn("!nfo_valid", seg)
+        self.assertIn("SL_ERR_NFO_LOST", seg)
+
+    def test_if_stage_speed_setpoint_does_not_depend_on_encoder(self):
+        """I-f 阶段速度给定必须来自 if_hz, 拔编码器后不能退化成 0。"""
+        fn = FOC[
+            FOC.index("float foc_sensorless_speed_rps") :
+            FOC.index("void foc_set_vsrc_measured")
+        ]
+        self.assertIn("g_sl.if_hz / (float)Config.pole_pairs", fn)
+        self.assertIn(
+            "Controller.vel_setpoint = foc_sensorless_speed_rps();", CTRL
         )
 
     def test_resistance_calibration_leaves_pwm_writes_to_adc_callback(self):
@@ -130,6 +349,276 @@ class AdcContractTests(unittest.TestCase):
             TASK, r"if \(FOC\.is_armed && heartbeat_timed_out\(\)\) \{\s+"
             r"foc_disarm\(\);\s+foc_fault_request\(IDLE\);"
         )
+
+    def test_current_limit_tunable_stays_below_hardware_oc(self):
+        """无感接管调试靠软限流兜底: 必须能在线上改, 且永远低于硬件门限.
+
+        2026-11-25 离线仿真的结论是"控制角偏差 60~90 度才会撞 12A"。
+        实测第一步要先把电流基数压到 2.5A —— 即使角度跑偏, 相电流也被
+        dq 给定夹住, 撞不到硬门限, 不伤板子。所以这条命令必须:
+          1) 存在且只改 current_limit, 不动 protect_over_current;
+          2) 上限跟 protect_over_current 挂钩, 防止调成比保护还高;
+          3) 不写 Flash (掉电恢复默认, 避免调试值残留)。
+        """
+        self.assertRegex(USB, r"case USB_CMD_SET_CURRENT_LIMIT:")
+        branch = USB.split("case USB_CMD_SET_CURRENT_LIMIT:", 1)[1].split(
+            "case ", 1
+        )[0]
+        self.assertIn("Config.current_limit = v;", branch)
+        self.assertIn("Config.protect_over_current * 0.9f", branch)
+        self.assertNotIn("protect_over_current =", branch)
+        self.assertNotIn("config_save", branch)
+
+    def test_nfo_handover_seeds_torque_current_not_zero(self):
+        """接管瞬间 Iq 给定必须接续真实转矩分量, 不能归零。
+
+        I-f 阶段电流几乎全在强制帧 q 轴, 但对转子的转矩分量只有
+        I·cos(Δ)。归零会让转子在接管后 10ms 内掉速(仿真 3.9%),
+        观测器被迫跟一个减速的转子。用 I·cos(blend_off) 初始化速度环
+        积分器后掉速降到 0.8%, 且接管后 Iq=0.73A 与台架实测一致。
+        """
+        # 开环段 Iq 必须是可控固定值, 不能用 I·cos(blend_off):
+        # blend_off≈−86° 时 cos 只剩 0.07, 开环 100ms 内转子会掉到反转。
+        self.assertRegex(FOC, r"g_sl_openloop_iq = g_sl_openloop_iq_set;")
+        self.assertNotRegex(
+            FOC, r"g_sl_openloop_iq =\s+foc_sensorless_iq_hold\(\) \* cosf")
+        self.assertRegex(FOC, r"Controller\.vel_integrator = g_sl_openloop_iq;")
+        # 归零写法不能再出现
+        self.assertNotRegex(FOC, r"Controller\.vel_integrator = 0\.0f;\s+"
+                                  r"Controller\.cur_setpoint = 0\.0f;\s+"
+                                  r"g_nfo_speed_filt = M_2PI")
+
+
+    def test_nfo_control_angle_is_rate_limited(self):
+        """SL_NFO 的控制角必须限速, 不能被观测器相位尖峰带飞。
+
+        台架接管后 ~110ms 过流的机制: PLL 速度尖峰在 4 拍内把相位推偏
+        十几度, 逆 Park 的电压矢量跟着跳, 在 L=2.64µH 上一拍就是 3A+。
+        前馈项有 g_nfo_speed_filt 的 slew 保护, 但 phase 没有, 所以必须在
+        状态机里对每拍角增量限幅。
+        """
+        self.assertIn("#define SL_MAX_PHASE_STEP", SL)
+        nfo_branch = SL.split("case SL_NFO:", 1)[1]
+        self.assertIn("wrap_pi(target - prev)", nfo_branch)
+        self.assertIn("SL_MAX_PHASE_STEP", nfo_branch)
+        # 限幅必须在 wrap 之后、写回之前, 否则跨 0/2π 时会被当成大跳变
+        self.assertLess(nfo_branch.index("wrap_pi(target - prev)"),
+                        nfo_branch.index("sl->angle = wrap_2pi(prev + d)"))
+
+    def test_nfo_handover_publishes_current_before_next_speed_task(self):
+        adc = FOC.split("if ((prev != SL_NFO) && (g_sl.state == SL_NFO))", 1)[1]
+        entry, closed_loop = adc.split("if (g_sl.state == SL_NFO)", 1)
+        self.assertIn("float handover_iq = g_sl.cfg.handover_current_a;", entry)
+        self.assertIn("handover_iq *= cd;", entry)
+        self.assertRegex(entry, r"FOC\.Iq_set = CLAMP\(handover_iq,")
+        self.assertIn("iq_sl = CLAMP(FOC.Iq_set,", closed_loop)
+
+        # ADC 可以抢占已经进入 I-f 分支的速度任务。
+        override = CTRL.split("if (foc_sensorless_override_idq())", 1)[1]
+        override = override.split("return;", 1)[0]
+        self.assertNotIn("FOC.Iq_set =", override)
+        self.assertNotIn("Controller.vel_integrator =", override)
+
+    def test_nfo_phase_tracker_and_speed_feedback_remain_rate_limited(self):
+        adc = FOC.split("if (g_sl_ready && sl_active(&g_sl))", 1)[1]
+        tracking = adc.split("if ((prev != SL_NFO)", 1)[0]
+        self.assertIn("float nfo_phase = FOC.nfo_phase;", tracking)
+        self.assertIn("prev == SL_NFO && isfinite(nfo_phase)", tracking)
+        self.assertIn("g_nfo_speed_filt * CURRENT_MEASURE_PERIOD", tracking)
+        self.assertIn("FOC_NFO_FEEDBACK_FILTER_ALPHA * error", tracking)
+        self.assertIn("bool reversal_bridge = g_nfo_reversal_active;", tracking)
+        self.assertRegex(
+            tracking,
+            r"sl_nfo_phase\s*=\s*reversal_bridge \?\s*"
+            r"g_nfo_reversal_phase : nfo_phase;")
+        self.assertRegex(
+            tracking,
+            r"sl_nfo_vel\s*=\s*reversal_bridge \?\s*"
+            r"g_nfo_reversal_elec_vel : FOC\.nfo_phase_vel;")
+        self.assertNotRegex(tracking, r"FOC\.nfo_phase\s*=")
+
+        reversal = FOC.split("static void foc_nfo_update_reversal_state", 1)[1]
+        self.assertIn("g_nfo_reversal_phase = g_sl.angle;", reversal)
+        self.assertIn("NFO_REVERSAL_ACCEL_RPS_S * CURRENT_MEASURE_PERIOD",
+                      reversal)
+        self.assertIn("foc_nfo_update_reversal_state(float observed_phase)",
+                      FOC)
+        self.assertIn("g_nfo_reversal_phase = observed_phase;", reversal)
+        self.assertIn("observer_phase_available", reversal)
+        self.assertIn("NFO_REVERSAL_ENCODER_MAX_AGE_TICKS", reversal)
+        self.assertIn("isfinite(encoder.phase_vel)", reversal)
+        self.assertIn("g_nfo_reversal_source = 1U;", reversal)
+        self.assertIn("g_nfo_reversal_source = 2U;", reversal)
+        self.assertIn("g_nfo_reversal_source = 3U;", reversal)
+        self.assertIn("nfo_observer.valid && isfinite(relock_speed)", reversal)
+        self.assertNotIn("FOC.nfo_valid > 0.5f", reversal)
+        self.assertIn("NFO_REVERSAL_PHASE_RELOCK_RAD", reversal)
+
+        nfo_branch = SL.split("case SL_NFO:", 1)[1]
+        self.assertIn("wrap_pi(target - prev)", nfo_branch)
+        self.assertIn("SL_MAX_PHASE_STEP", nfo_branch)
+        self.assertIn("#define FOC_NFO_FEEDBACK_FILTER_ALPHA 0.008f", FOC)
+        self.assertIn("#define FOC_NFO_SPEED_SLEW 0.5f", FOC)
+
+    def test_observer_bandwidth_left_conservative(self):
+        """观测器带宽不允许为了压噪声而擅自降低。
+
+        试过 PLL 20/25Hz 与 radial 5Hz: 前者让 accel-decel 跟踪超门限,
+        后者让低速偏置场景误报 valid。观测器要保持全速域通用, 噪声问题
+        在控制侧解决。
+        """
+        NFO_H = (ROOT / "core/outer/inc/nfo.h").read_text(encoding="utf-8")
+        self.assertIn("#define NFO_PLL_NATURAL_HZ 45.0f", NFO_H)
+        self.assertIn("#define NFO_RADIAL_BANDWIDTH_HZ 1.0f", NFO_H)
+        # nfo.c 里不能再有第二份覆盖定义 (注释里提到名字不算)
+        NFO_C = (ROOT / "core/outer/src/nfo.c").read_text(encoding="utf-8")
+        self.assertNotRegex(NFO_C, r"(?m)^#define NFO_PLL_NATURAL_HZ")
+
+
+    def test_sensorless_failure_returns_to_idle_and_unlocks_requests(self):
+        """无感失败后必须能直接重试, 不需要复位板子。
+
+        2026-11-25 实机: SL_FAILED 只关断 PWM, 没有请求状态转移, stage 卡在
+        RUN -> foc_sensorless_start() 里 `stage == RUN` 直接拒绝 -> 每次失败
+        都要 JLink 复位。补两处:
+          1. 失败分支置 foc_fault_request(IDLE);
+          2. CLEAR_FAULT 在 IDLE 且未使能时调 foc_clear_fault_req() 解锁请求槽,
+             否则 s_fault_req=1 会把后续 SL_START / MOTOR_ENABLE 全部丢掉。
+        主动中止 (0x31) 用 foc_request_stage(IDLE), 不能锁槽。
+        """
+        # 1. 失败分支请求回 IDLE
+        fail_branch = FOC.split("g_sl.state == SL_ABORTED", 1)[1].split(
+            "return;", 1)[0]
+        self.assertIn("foc_fault_request(IDLE);", fail_branch)
+        # 2. 中止走非锁槽路径
+        abort_fn = FOC.split("void foc_sensorless_abort(void)", 1)[1].split(
+            "\n}", 1)[0]
+        self.assertIn("foc_request_stage(IDLE);", abort_fn)
+        self.assertNotIn("foc_fault_request(", abort_fn)
+        # 3. 清故障时解锁请求槽
+        clear_branch = TASK.split("if (s_clear_fault_pending)", 1)[1].split(
+            "if (slow_tick)", 1)[0]
+        self.assertIn("foc_clear_fault_req();", clear_branch)
+
+    def test_sensorless_start_requires_idle_and_reports_rejection(self):
+        start_fn = FOC.split("bool foc_sensorless_start(void)", 1)[1].split(
+            "\n}", 1)[0]
+        self.assertIn("if (stage != IDLE)", start_fn)
+        self.assertIn("g_sl_start_result = 10 + (int32_t)stage", start_fn)
+        self.assertIn("if (!foc_request_stage(RUN))", start_fn)
+        self.assertIn("g_sl_start_result = 5", start_fn)
+        self.assertIn("foc_sensorless_start_result()", VOFA)
+        self.assertIn("START=%ld", VOFA)
+        self.assertIn("HBCNT=%lu", VOFA)
+        self.assertIn("HBAGE=%lu", VOFA)
+        self.assertIn("s_heartbeat_count++", TASK)
+
+    def test_vofa_keeps_samples_until_cdc_accepts_them(self):
+        send_fn = VOFA.split("void vofa_send(void)", 1)[1].split(
+            "#define VOFA_PERIOD_MS", 1)[0]
+        self.assertIn("uint16_t next_tail = vofa_tail;", send_fn)
+        self.assertIn("if (vofa_transmit(send_buf", send_fn)
+        accepted = send_fn.split("if (vofa_transmit(send_buf", 1)[1].split(
+            "} else {", 1)[0]
+        self.assertIn("vofa_tail = next_tail;", accepted)
+        rejected = send_fn.split("} else {", 1)[1]
+        self.assertIn("vofa_wave_tx_reject_count++", rejected)
+        self.assertIn("VQMAX=%u", VOFA)
+        self.assertIn("VDROP=%lu", VOFA)
+        self.assertIn("VLOOP=%lu", VOFA)
+        self.assertIn("VSEND=%lu", VOFA)
+
+    def test_vofa_priority_stays_between_foc_and_encoder(self):
+        self.assertIn("#define VOFA_TASK_PRIORITY 16U", VOFA)
+        self.assertIn('xTaskCreate(Task_FOC, "foc", 512, NULL, 15, NULL)', TASK)
+        self.assertIn("#define ENCODER_TASK_PRIORITY 20U", ENCODER)
+        self.assertIn('xTaskCreate(Vofa_task, "vofa", 512, NULL, '
+                      'VOFA_TASK_PRIORITY,', VOFA)
+
+    def test_vofa_task_skips_missed_periods(self):
+        task = VOFA.split("static void Vofa_task(void *argument)", 1)[1].split(
+            "void vofa_start(void)", 1)[0]
+        self.assertIn("vTaskDelay(pdMS_TO_TICKS(VOFA_PERIOD_MS))", task)
+        self.assertNotIn("vTaskDelayUntil", task)
+
+    def test_encoder_sampling_rate_matches_task_cadence(self):
+        ENCODER_H = (ROOT / "core/outer/inc/encoder.h").read_text(encoding="utf-8")
+        self.assertIn("#define ENCODER_UPDATE_FREQ (2500U)", ENCODER_H)
+        self.assertIn("#define ENCODER_TASK_PRIORITY 20U", ENCODER)
+        self.assertRegex(
+            ENCODER,
+            r'xTaskCreate\(Encoder_task, "enc", 512, NULL,\s+'
+            r'ENCODER_TASK_PRIORITY, NULL\)',
+        )
+
+
+    def test_20khz_trace_is_auto_armed_on_nfo_entry(self):
+        """接管瞬间必须自动开录, 且录波不占 ISR 预算。
+
+        200Hz 遥测在接管后 145ms 只有 29 点, 看不到观测器自激是从哪一拍
+        开始的。20kHz 环形缓冲必须:
+          1. 进 SL_NFO 那一拍自动 arm（手掐时机抓不到）;
+          2. 采满自停, 数据保留到 0x6D 上传;
+          3. push 只在 armed 时写, 平时只多一次判空 —— ISR 预算 50µs 很紧。
+        """
+        self.assertIn("#define FOC_TRACE_NCH", FOC_H)
+        self.assertIn("#define FOC_TRACE_LEN", FOC_H)
+        # 进 NFO 的瞬间 arm
+        entry = FOC.split("prev != SL_NFO", 1)[1].split("angle_blend_ticks", 1)[0]
+        self.assertIn("foc_trace_arm();", entry)
+        # push 在 ISR 里, 且在函数最前面
+        isr = FOC.split("void foc_adc_callback(", 1)[1]
+        self.assertLess(isr.index("foc_trace_push();"),
+                        isr.index("g_dead_ns_cur"))
+        # push 必须先判 state, 否则未 arm 时也在写缓冲
+        push_fn = FOC.split("static inline void foc_trace_push(void)", 1)[1]
+        self.assertLess(push_fn.index("g_trace_state != 1U"),
+                        push_fn.index("g_trace_buf[h][0]"))
+        # 必须是"环形覆盖 + 失锁冻结", 不是"采满即停":
+        # 失锁时刻实测在 60~200ms 之间浮动, 采满即停的窗口常常落在失锁之前,
+        # 第一次验证就正好什么都看不到。
+        # 过流 trip 不经 SL_FAILED, 必须在 push 里也判一次"已关断即冻结",
+        # 否则 trace 会用最后一拍的 snap 填满缓冲 (dump 出来全是常数)
+        self.assertIn("!FOC.is_armed", push_fn)
+        # 绕圈块里只能记 wrapped, 不能停采 (停采就是原来的"采满即停"bug)
+        wrap_block = push_fn.split("if (h >= FOC_TRACE_LEN)")[1].split("}")[0]
+        self.assertIn("g_trace_wrapped = 1U;", wrap_block)
+        self.assertIn("h = 0U;", wrap_block)
+        self.assertNotIn("g_trace_state", wrap_block)
+        self.assertIn("void foc_trace_freeze(void)", FOC)
+        self.assertIn("foc_trace_freeze();", FOC.split("SL_ABORTED", 1)[1])
+        # 上传必须带 START, 否则环形数据的时间顺序是错的
+        self.assertIn("START=%u", VOFA)
+        self.assertIn("foc_trace_start()", VOFA)
+        # 上传走任务分块, 不在 ISR 里发
+        self.assertIn("void vofa_dump_trace(void)", VOFA)
+        self.assertRegex(USB, r"case USB_CMD_TRACE_ARM:\s+foc_trace_arm\(\);")
+        self.assertRegex(USB, r"case USB_CMD_TRACE_DUMP:\s+vofa_request_trace\(\);")
+
+
+    def test_takeover_runs_current_openloop_before_speed_loop(self):
+        """接管后必须先电流开环一段, 再软切速度环。
+
+        20kHz 录波确认真正的敌人是速度环 13Hz 自持振荡 (转子被摆到
+        ±28%, 观测器在剧烈变速下失锁)。所以接管后先固定 Iq 让观测器在
+        稳定工况下收敛, 之后再把速度环切入, 且切入那一拍必须:
+          1. vel_setpoint 对齐实测转速 (不做阶跃);
+          2. vel_integrator 接续开环段实际 Iq (iq_set 连续)。
+        """
+        self.assertIn("g_sl_openloop_ticks", FOC)
+        self.assertIn("g_sl_openloop_iq", FOC)
+        self.assertIn("g_sl_closed", FOC)
+        # 开环段固定给接续值
+        oloop = FOC.split("if (g_sl.nfo_ticks < g_sl_openloop_ticks)", 1)[1]
+        self.assertIn("iq_sl = g_sl_openloop_iq;", oloop.split("} else {", 1)[0])
+        # 切入时对齐目标与积分器
+        close = oloop.split("if (!g_sl_closed)", 1)[1].split("}", 1)[0]
+        self.assertIn("Controller.vel_setpoint =", close)
+        self.assertIn("Controller.vel_integrator", close)
+        self.assertIn("g_nfo_speed_filt", close)
+        # 在线可调
+        self.assertRegex(USB, r"case USB_CMD_SL_OPENLOOP:")
+        self.assertIn("#define USB_CMD_SL_OPENLOOP", USB_H)
 
 
 if __name__ == "__main__":

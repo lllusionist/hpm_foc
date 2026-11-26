@@ -72,10 +72,11 @@ void foc_disarm(void)
 	resistance_voltage = 0.0f;
 }
 
-void foc_request_stage(tFSMState state)
+bool foc_request_stage(tFSMState state)
 {
 	assert(state == IDLE);
 	idle_requested = true;
+	return true;
 }
 
 void foc_set_resistance_voltage(float voltage)

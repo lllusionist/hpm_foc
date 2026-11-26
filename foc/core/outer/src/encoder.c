@@ -1,6 +1,8 @@
 #include "encoder.h"
 #include "config.h"
 
+#define ENCODER_TASK_PRIORITY 20U
+
 volatile tEncoder encoder;
 
 /* DMA 缓冲区必须位于非缓存区，供 DMA 直接读写。 */
@@ -227,12 +229,13 @@ void ENCODER_loop(void)
 	{
 		static uint32_t bad_at_last;
 
-		if ((encoder.frame_cnt % 5000U) == 0U) {
+		if ((encoder.frame_cnt % ENCODER_UPDATE_FREQ) == 0U) {
 			uint32_t bad = encoder.bad_frame_cnt - bad_at_last;
 
 			if (bad > 0U)
-				printf("enc: bad %lu/5000 frames (%lu%%)\n",
+				printf("enc: bad %lu/%lu frames (%lu%%)\n",
 				       (unsigned long)bad,
+				       (unsigned long)ENCODER_UPDATE_FREQ,
 				       (unsigned long)(bad / 50U));
 			bad_at_last = encoder.bad_frame_cnt;
 		}
@@ -331,7 +334,9 @@ static void Encoder_task(void *argument)
 
 void encoder_app_start(void)
 {
-	if (xTaskCreate(Encoder_task, "enc", 512, NULL, 20, NULL) != pdPASS) {
+	/* 5kHz 任务节拍时序已降低到 2.5kHz，保留高优先级及时处理 SPI DMA。 */
+	if (xTaskCreate(Encoder_task, "enc", 512, NULL,
+			ENCODER_TASK_PRIORITY, NULL) != pdPASS) {
 		printf("encoder task create fail\n");
 		while (1) {
 		}

@@ -19,7 +19,7 @@
 #define ENCODER_CS_PORT GPIO_DO_GPIOC
 #define ENCODER_CS_PIN (11U)
 #define ENCODER_FRAME_LEN (6U)
-#define ENCODER_UPDATE_FREQ (5000U)	    /* 改这个要重算 PLL 增益 */
+#define ENCODER_UPDATE_FREQ (2500U)	    /* 改这个要重算 PLL 增益 */
 #define ENCODER_TASK_HZ ENCODER_UPDATE_FREQ /* 采集任务频率 */
 /* 半个周期要几个 tick; 先除再算, 不能走 pdMS_TO_TICKS(毫秒) 那条路 */
 #define ENCODER_HALF_TICKS (configTICK_RATE_HZ / ENCODER_TASK_HZ / 2)

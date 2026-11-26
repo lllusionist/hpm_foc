@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication
 
 from focscope import main_window
 from focscope.analysis import load_csv
-from focscope.channels import NCH
+from focscope.channels import NCH, fault_texts
 from focscope.recorder import Recorder, write_csv
 
 
@@ -49,6 +49,25 @@ class TestRecording(unittest.TestCase):
             ["foc-scope-test", "-platform", "offscreen"]
         )
 
+    def test_firmware_waveform_overcurrent_is_displayed_and_exported(self):
+        output_dir = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(main_window, "CFG_PATH", Path(output_dir) / "scope_cfg.json"))
+        self.enterContext(patch.object(main_window, "default_dir", return_value=output_dir))
+        window = main_window.MainWindow(demo=True)
+        self.addCleanup(window.close)
+        window.timer.stop()
+        frame = [0.0] * NCH
+        frame[20] = 33.0
+        expected = "/".join(fault_texts(33))
+        window.btn_record.click()
+        with patch.object(window, "_collect", return_value=[frame]):
+            window._tick_impl()
+        window.btn_record.click()
+
+        self.assertEqual(window.lbl_fault.text(), expected)
+        path, = Path(output_dir).glob("foc_wave_*.csv")
+        self.assertIn(f"# 故障: {expected}", path.read_text(encoding="utf-8-sig"))
+
     def test_stop_recording_exports_waveforms_and_gain_values(self):
         with tempfile.TemporaryDirectory() as output_dir:
             config_path = Path(output_dir) / "scope_cfg.json"
@@ -87,6 +106,11 @@ class TestRecording(unittest.TestCase):
                     self.assertEqual(names[26:32], [
                         "nfo_phase", "nfo_phase_vel", "nfo_phase_error",
                         "nfo_flux", "nfo_valid", "nfo_flux_phase",
+                    ])
+                    self.assertEqual(names[32:40], [
+                        "nfo_valpha", "nfo_vbeta",
+                        "duty_a_base", "duty_b_base", "duty_c_base",
+                        "duty_a_comp", "duty_b_comp", "duty_c_comp",
                     ])
                     with patch.object(main_window.QFileDialog, "getOpenFileName",
                                       return_value=(str(files[0]), "")):

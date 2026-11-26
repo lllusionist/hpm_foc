@@ -35,6 +35,10 @@ _CUR_LIM = _FW.get_float("current_limit", 8.0)
 _VEL_LIM = _FW.get_float("velocity_limit", 30.0)
 DEFAULT_FS = _FW.fs or 5000.0
 PHASE_OC_ISR = _FW.fault_code("PHASE_OC_ISR", 1 << 5)
+NFO_MODE = len(MODES)
+MODE_NAMES = (*MODES, "NFO 无感")
+NFO_STAGES = {1: "NFO 预定位", 2: "I/f 强拖", 3: "等待 NFO 接管", 4: "NFO 闭环"}
+NFO_REPLY_TIMEOUT = 2.0
 
 TARGET_DEFS = {
     # (标签, 命令键, 最小, 最大, 步长) —— 量程取自固件 current_limit / velocity_limit
@@ -73,12 +77,18 @@ class MainWindow(QWidget):
         self._frozen = False
         self._last_tx = 0.0
         self._last_fault = None
+        self._nfo_enabled = False
+        self._nfo_stage = None
+        self._nfo_start_request = None
+        self._nfo_start_until = 0.0
         self._device_config = {}
         self._device_config_at = 0.0
         self._device_status = None
         self._device_status_at = 0.0
         self._last_waveform_at = 0.0
         self._fault_idx = index_of("fault")
+        if self._fault_idx is None:
+            self._fault_idx = index_of("statusword")
         self._cfg_wait_until = 0.0
         self._demo_t = 0.0
         self._stat_t = time.time()
@@ -153,35 +163,36 @@ class MainWindow(QWidget):
 
     def _build_toolbar(self):
         bar = QFrame()
-        bar.setFixedHeight(48)
         bar.setStyleSheet("QFrame{background:transparent;}")
-        h = QHBoxLayout(bar)
-        h.setContentsMargins(10, 4, 10, 4)
-        h.setSpacing(10)
+        rows = QVBoxLayout(bar)
+        rows.setContentsMargins(10, 6, 10, 6)
+        rows.setSpacing(6)
+        drive = QHBoxLayout()
+        drive.setSpacing(10)
+        tools = QHBoxLayout()
+        tools.setSpacing(10)
+        rows.addLayout(drive)
+        rows.addLayout(tools)
 
-        h.addWidget(QLabel("模式"))
+        drive.addWidget(QLabel("模式"))
         self.mode_buttons = []
         self.mode_group = QButtonGroup(self)
         self.mode_group.setExclusive(True)
-        for i, name in enumerate(MODES):
+        for i, name in enumerate(MODE_NAMES):
             b = QPushButton(name)
             b.setObjectName("Toggle")
             b.setCheckable(True)
-            b.setFixedWidth(58)
+            if i != NFO_MODE:
+                b.setFixedWidth(58)
             b.clicked.connect(lambda _=False, idx=i: self._on_mode(idx))
             self.mode_group.addButton(b, i)
-            h.addWidget(b)
+            drive.addWidget(b)
             self.mode_buttons.append(b)
 
-        h.addStretch(1)
-
-        h.addWidget(QLabel("错误"))
         self.lbl_fault = QLabel("—")
-        h.addWidget(self.lbl_fault)
         self.btn_clear_fault = QPushButton("清除错误")
         self.btn_clear_fault.setEnabled(False)
         self.btn_clear_fault.setToolTip("先发送失能，再请求清除固件故障")
-        h.addWidget(self.btn_clear_fault)
 
         self.btn_calib = QPushButton("校准")
         self.btn_calib.setToolTip("开始 R/L 参数校准 (电机需可自由转动)")
@@ -197,7 +208,7 @@ class MainWindow(QWidget):
             "正反各扫一遍。约 2~4 分钟, 结果噪声较大 (单点约 3 mA)。\n"
             "保留作备用/对比: 电机行程受限、无法连续转圈时用这个")
         # 电机配置档 (固件 0x5F): 一键切换标称参数, 切换后会作废标定
-        h.addWidget(QLabel("电机"))
+        drive.addWidget(QLabel("电机"))
         self.cb_motor = QComboBox()
         self.cb_motor.addItems(["4310 云台", "5210 航模", "2312 航模"])
         self.cb_motor.setPlaceholderText("档位待确认")
@@ -209,7 +220,7 @@ class MainWindow(QWidget):
             "  2312 航模: 0.144Ω / 28.5µH / 7 对极 / KV960 / 带宽 600Hz\n"
             "⚠ 切换会作废标定 (编码器零位/极对数都变了), 必须重新跑 0x27")
         self.cb_motor.setFixedWidth(96)
-        h.addWidget(self.cb_motor)
+        drive.addWidget(self.cb_motor)
         self._motor_profile = None
         self._motor_req = None
         # 用 activated(用户操作才触发): 重复选同一项也能重新下发,
@@ -227,8 +238,15 @@ class MainWindow(QWidget):
         self.btn_record.setObjectName("Toggle")
         self.btn_record.setCheckable(True)
         self.btn_record.setToolTip("开始录制全分辨率波形+命令; 再点一下停止并保存到桌面")
-        for b in (self.btn_calib, self.btn_anticog, self.btn_anticog_sweep, self.btn_enable, self.btn_disable, self.btn_zero, self.btn_record):
-            h.addWidget(b)
+        for b in (self.btn_enable, self.btn_disable):
+            drive.addWidget(b)
+        drive.addStretch(1)
+        drive.addWidget(QLabel("错误"))
+        drive.addWidget(self.lbl_fault)
+        drive.addWidget(self.btn_clear_fault)
+
+        for b in (self.btn_calib, self.btn_anticog, self.btn_anticog_sweep, self.btn_zero):
+            tools.addWidget(b)
 
         # A/B 调试开关 (固件 0x2A / 0x2B, 运行时即时生效)
         self.cb_anticog = QCheckBox("齿槽补偿")
@@ -248,7 +266,13 @@ class MainWindow(QWidget):
             "0x2C: 把 Flash 里的 512 点齿槽表通过串口逐行打印 (索引,值),\n"
             "可用上位机日志/串口助手保存成 txt 做离线 FFT")
         for w in (self.cb_anticog, self.cb_ff, self.btn_dump_cog):
-            h.addWidget(w)
+            tools.addWidget(w)
+        self.btn_nfo_test = QPushButton("NFO 并行观测")
+        self.btn_nfo_test.setToolTip("有感速度模式下对照编码器与 NFO 估算，自动录波")
+        self.btn_nfo_test.setEnabled(False)
+        tools.addWidget(self.btn_nfo_test)
+        tools.addStretch(1)
+        tools.addWidget(self.btn_record)
         self.btn_dump_cog.clicked.connect(lambda: self.send(CMD["dump_cog"]))
         self.cb_anticog.toggled.connect(
             lambda on: self.send(CMD["set_anticog"], 1.0 if on else 0.0))
@@ -311,16 +335,15 @@ class MainWindow(QWidget):
         self.sld_target.setMinimumHeight(34)
         row2.addWidget(self.sld_target, 1)
         self.btn_send_target = QToolButton()
-        self.btn_send_target.setText("➤")
-        self.btn_send_target.setFixedSize(30, 26)
+        self.btn_send_target.setToolTip("发送目标值（回车）")
+        self.btn_send_target.setFixedHeight(26)
         self.btn_send_target.setStyleSheet(
             "color:%s;background:#ffffff;border:1px solid #ccd2db;border-radius:6px;"
             "QToolButton:hover{background:#f1f4f9;}" % theme.ACCENT)
         row2.addWidget(self.btn_send_target)
-        self.btn_nfo_test = QPushButton("NFO流程")
-        self.btn_nfo_test.setToolTip("准备检查、正反向低速测试、自动录波和失能确认")
-        self.btn_nfo_test.setEnabled(False)
-        row2.addWidget(self.btn_nfo_test)
+        self.lbl_nfo_state = QLabel()
+        self.lbl_nfo_state.setToolTip("闭环时显示 NFO 估算的机械转速。波形中的「电机转速」来自编码器。")
+        row2.addWidget(self.lbl_nfo_state)
         v.addLayout(row2)
 
         self._apply_target(None)
@@ -412,9 +435,11 @@ class MainWindow(QWidget):
             return
         self.demo = False
         self._set_conn_ui(True)
+        # 脚本可能留下裁剪后的波形布局。上位机使用完整通道表。
+        self.send(CMD["vofa_mask_reset"])
         # 连接后把当前选择的运行模式下发给固件 (未选择模式则不发送)
         if self._mode is not None:
-            self.send(CMD["opmode"], float(self._mode))
+            self.send(CMD["opmode"], float(1 if self._mode == NFO_MODE else self._mode))
         # 连接后自动读取一次设备参数
         self.request_config()
         self.request_statusword()
@@ -434,7 +459,6 @@ class MainWindow(QWidget):
         self.left.btn_disconnect.setEnabled(on)
         self.title.set_connected(on, "已连接" if on else "未连接")
         self.statusbar.set_connected(on)
-        self.btn_nfo_test.setEnabled(on and not self.demo)
         for button in (self.btn_disable, self.btn_anticog,
                        self.btn_anticog_sweep, self.btn_zero):
             button.setEnabled(on)
@@ -445,6 +469,7 @@ class MainWindow(QWidget):
             self._device_status = None
             self._device_status_at = 0.0
             self._last_waveform_at = 0.0
+            self._nfo_stage = None
         self.lbl_fault.setToolTip("")
         self._motor_profile = None
         self._motor_req = None
@@ -525,6 +550,8 @@ class MainWindow(QWidget):
             self.send(CMD["get_status"])
 
     def open_nfo_test(self):
+        if self._nfo_busy():
+            return
         if not self.io.is_open() or self.demo:
             QMessageBox.information(self, "NFO 测试流程", "请先连接驱动器，再开始测试准备。")
             return
@@ -536,11 +563,106 @@ class MainWindow(QWidget):
         dialog.raise_()
         dialog.activateWindow()
 
+    def _nfo_busy(self):
+        return (self._nfo_enabled or self._nfo_start_request is not None
+                or self._nfo_start_until != 0.0
+                or self._nfo_stage in NFO_STAGES)
+
+    def _refresh_nfo_controls(self):
+        dialog = getattr(self, "_nfo_test_dialog", None)
+        parallel_running = dialog is not None and dialog._running
+        connected = self.io.is_open() and not self.io.link_lost
+        busy = self._nfo_busy()
+        self.btn_nfo_test.setEnabled(connected and not self.demo and not busy)
+        if not parallel_running:
+            for idx, button in enumerate(self.mode_buttons):
+                button.setEnabled(not busy and (idx != NFO_MODE or not self._enable_requested))
+            self.cb_anticog.setEnabled(not busy)
+            self.cb_motor.setEnabled(not busy)
+            for button in (self.btn_anticog, self.btn_anticog_sweep, self.btn_zero):
+                button.setEnabled(connected and not busy)
+        self.lbl_nfo_state.setVisible(self._mode == NFO_MODE or self._nfo_stage in NFO_STAGES)
+        if self._nfo_start_request is not None:
+            label = "正在读取状态"
+        elif self._nfo_start_until:
+            label = "等待无感启动"
+        else:
+            idle_label = "等待速度给定" if self._nfo_enabled else "NFO 待使能"
+            label = NFO_STAGES.get(self._nfo_stage, idle_label)
+        self.lbl_nfo_state.setText(label)
+
+    def _nfo_target_valid(self, target):
+        cfg = self._device_config
+        direction = -1 if cfg.get("INV") else 1
+        return (cfg.get("PP", 0) >= 1 and abs(target) <= cfg.get("VLIM", 0)
+                and target * direction * cfg["PP"] >= 10.0)
+
+    def _start_nfo(self, target):
+        if self.send(CMD["getcfg"]) and self.send(CMD["get_status"]):
+            self._nfo_start_request = (time.monotonic(), target)
+            self._show_fault()
+
+    def _progress_nfo_start(self):
+        now = time.monotonic()
+        if self._nfo_start_until and now >= self._nfo_start_until:
+            if self.disable():
+                self.statusbar.flash("未收到无感启动确认，已请求失能")
+        if self._nfo_start_request is None:
+            return
+        requested_at, target = self._nfo_start_request
+        cfg, status = self._device_config, self._device_status
+        if now - requested_at >= NFO_REPLY_TIMEOUT:
+            error = "未收到设备参数或状态，无感启动已取消"
+        elif min(self._device_config_at, self._device_status_at) < requested_at:
+            return
+        elif (status["armed"] or status["on"] or status["errors"]
+              or self._last_fault not in (None, 0) or self._nfo_stage != 0):
+            error = "驱动器有故障或仍在运行，请先失能并处理故障"
+        elif cfg.get("CAL") != 1 or any(cfg.get(key, 0) <= 0 for key in ("R", "L", "LAM")):
+            error = "无感启动需要有效的电机标定参数"
+        elif cfg.get("OP") != 1:
+            error = "设备尚未确认速度模式，请失能后重新选择 NFO 无感"
+        elif not self._nfo_target_valid(target):
+            error = "目标须匹配 I/f 启动方向，并位于 NFO 有效速度与固件限速之间"
+        else:
+            error = None
+            if self.send(CMD["set_anticog"], 0.0):
+                blocked = self.cb_anticog.blockSignals(True)
+                self.cb_anticog.setChecked(False)
+                self.cb_anticog.blockSignals(blocked)
+                if self.send(CMD["velocity"], target) and self.send(CMD["sensorless_start"]):
+                    self._nfo_start_until = time.monotonic() + NFO_REPLY_TIMEOUT
+                    self.statusbar.flash("已发送无感启动请求，等待预定位")
+        self._nfo_start_request = None
+        self._show_fault()
+        if error:
+            self.statusbar.flash(error)
+
+    def _update_nfo_feedback(self, vals):
+        # 短帧可能来自旧固件或尚未复位的通道掩码。
+        if len(vals) < NCH:
+            return
+        stage = vals[index_of("sl_state")]
+        if stage not in range(7):
+            return
+        if self._nfo_stage != stage:
+            if self._nfo_stage in NFO_STAGES and stage not in NFO_STAGES:
+                self._clear_enable()
+            self._nfo_stage = int(stage)
+            if stage in NFO_STAGES:
+                self._nfo_start_until = 0.0
+            self._show_fault()
+        if stage == 4:
+            pp = self._device_config.get("PP", 0)
+            speed = vals[index_of("nfo_phase_vel")]
+            if pp > 0 and math.isfinite(speed):
+                self.lbl_nfo_state.setText(f"NFO 闭环 · {speed * 60 / (math.tau * pp):.0f} rpm")
+
     def _update_target_defs(self):
         TARGET_DEFS[0] = ("目标电流 (A)", "torque", -self._cur_lim, self._cur_lim, 0.001)
         TARGET_DEFS[1] = ("目标速度 (rps)", "velocity", -self._vel_lim, self._vel_lim, 0.001)
         if self._mode is not None:
-            self._apply_target(self._mode)
+            self._apply_target(self._mode, preserve=True)
 
     def _on_motor_profile(self, idx):
         prev = self._motor_profile if self._motor_profile is not None else -1
@@ -689,7 +811,7 @@ class MainWindow(QWidget):
     def _update_calibration_button(self):
         confirmed = self._motor_profile is not None and self._motor_req is None
         ready = (self.io.is_open() and not self.io.link_lost and confirmed
-                 and self._last_fault in (None, 0))
+                 and self._last_fault in (None, 0) and not self._nfo_busy())
         self.btn_calib.setEnabled(ready)
         if not confirmed:
             tip = "等待读回固件的电机档位"
@@ -705,6 +827,17 @@ class MainWindow(QWidget):
             self.statusbar.flash("已按固件读回档位发送校准请求")
 
     def enable(self):
+        if self._nfo_busy():
+            return
+        if self._mode == NFO_MODE:
+            if not self.btn_enable.isEnabled():
+                return
+            self._nfo_enabled = True
+            self.btn_enable.setChecked(True)
+            self.btn_disable.setChecked(False)
+            self._show_fault()
+            self.statusbar.flash("NFO 已允许启动，设置目标速度后按回车或发送")
+            return
         if self.send(CMD["enable"]):
             self._set_enable_requested(True)
             self.statusbar.flash("已发送使能请求")
@@ -712,16 +845,21 @@ class MainWindow(QWidget):
             self.btn_enable.setChecked(self._enable_requested)
 
     def disable(self):
+        self._nfo_enabled = False
+        self._nfo_start_request = None
+        self._nfo_start_until = 0.0
         if self.send(CMD["disable"]):
             self._set_enable_requested(False)
             self.statusbar.flash("已发送失能请求")
+            return True
         else:
             self.btn_disable.setChecked(False)
+            self._show_fault()
+            return False
 
     def clear_fault(self):
-        if not self.send(CMD["disable"]):
+        if not self.disable():
             return
-        self._set_enable_requested(False)
         if self.send(CMD["clear_fault"]):
             self.statusbar.flash("已请求清除故障，等待读回")
 
@@ -733,16 +871,26 @@ class MainWindow(QWidget):
 
     def _clear_enable(self):
         self._enable_requested = False
+        self._nfo_enabled = False
+        self._nfo_start_request = None
+        self._nfo_start_until = 0.0
         self.btn_enable.setChecked(False)
         self.btn_disable.setChecked(False)
 
     # ================= 模式/目标 =================
     def _on_mode(self, idx):
+        if self._nfo_busy() or (idx == NFO_MODE and self._enable_requested):
+            return
         self._mode = idx
-        self.send(CMD["opmode"], float(idx))
+        self.send(CMD["opmode"], float(1 if idx == NFO_MODE else idx))
         self._apply_target(idx)
+        self._show_fault()
 
-    def _apply_target(self, mode):
+    def _apply_target(self, mode, *, preserve=False):
+        sensorless = mode == NFO_MODE
+        self.btn_send_target.setText("发送速度" if sensorless else "➤")
+        self.btn_send_target.setFixedWidth(self.btn_send_target.sizeHint().width() if sensorless else 30)
+        self.ent_target.setToolTip("机械转速，单位 rps。8 rps = 480 rpm。" if sensorless else "")
         if mode is None:
             self._target_key = None
             self.lbl_target.setText("目标值 (请先选择模式)")
@@ -764,9 +912,11 @@ class MainWindow(QWidget):
         self.sld_target.blockSignals(True)
         self.sld_target.setMinimum(int(round(lo / step)))
         self.sld_target.setMaximum(int(round(hi / step)))
-        self.sld_target.setValue(0)
+        if not preserve:
+            self.sld_target.setValue(0)
         self.sld_target.blockSignals(False)
-        self.ent_target.setText("0")
+        if not preserve:
+            self.ent_target.setText("0")
         self.sld_target.setEnabled(True)
         self.ent_target.setEnabled(True)
         self.btn_send_target.setEnabled(True)
@@ -776,10 +926,12 @@ class MainWindow(QWidget):
             return
         v = iv * self._target_step
         self.ent_target.setText(num(v, 3))
+        if self._mode == NFO_MODE and self._nfo_stage != 4:
+            return
         now = time.time()
         if now - self._last_tx > 0.05:
             self._last_tx = now
-            self.send(CMD.get(self._target_key, CMD["velocity"]), v)
+            self._send_target_value(v)
 
     def _send_target_now(self):
         if self._target_key is None:
@@ -793,8 +945,12 @@ class MainWindow(QWidget):
             self.statusbar.flash("请输入有限目标值")
             return
         step = self._target_step or 1.0
-        v = min(max(v, self.sld_target.minimum() * step),
-                self.sld_target.maximum() * step)
+        lo = self.sld_target.minimum() * step
+        hi = self.sld_target.maximum() * step
+        if self._mode == NFO_MODE and not lo <= v <= hi:
+            self.statusbar.flash(f"速度范围为 {lo:g} 至 {hi:g} rps，请按 rps 输入")
+            return
+        v = min(max(v, lo), hi)
         iv = int(round(v / step))
         v = iv * step
         # 同步滑条位置 (不回触发发送)
@@ -802,11 +958,32 @@ class MainWindow(QWidget):
         self.sld_target.setValue(iv)
         self.sld_target.blockSignals(False)
         self.ent_target.setText(num(v, 3))
-        self.send(CMD.get(self._target_key, CMD["velocity"]), v)
+        self._send_target_value(v)
+
+    def _send_target_value(self, value):
+        if self._mode == NFO_MODE:
+            if not self._nfo_enabled:
+                self.statusbar.flash("请先使能 NFO 无感模式")
+                return
+            if self._nfo_stage == 0 and not self._nfo_start_request and not self._nfo_start_until:
+                if value == 0.0:
+                    self.statusbar.flash("请输入非零的目标速度，例如 8 rps")
+                else:
+                    self._start_nfo(value)
+                return
+            if self._nfo_stage != 4:
+                return
+            if not self._nfo_target_valid(value):
+                self.statusbar.flash("目标速度超出无感运行范围，停机请点失能")
+                return
+        elif self._nfo_busy():
+            return
+        self.send(CMD.get(self._target_key, CMD["velocity"]), value)
 
     def _on_target_jump(self, iv):
         self.ent_target.setText(num(iv * self._target_step, 3))
-        self._send_target_now()
+        if self._mode != NFO_MODE or self._nfo_stage == 4:
+            self._send_target_now()
 
     # ================= 显示控制 =================
     def clear_data(self):
@@ -878,10 +1055,7 @@ class MainWindow(QWidget):
                 return "-"
             return num(vals[i], 4)
 
-        fault = 0
-        fi = index_of("fault")
-        if fi is not None and fi < len(vals) and vals[fi] is not None:
-            fault = int(round(vals[fi]))
+        fault = self._last_fault
 
         def parameter_value(key):
             stepper = self.left.steppers.get(key)
@@ -890,8 +1064,8 @@ class MainWindow(QWidget):
         port = "demo" if self.demo else (self.left.current_port() or "-")
         if self._mode is None:
             mode = "未选择"
-        elif 0 <= self._mode < len(MODES):
-            mode = MODES[self._mode]
+        elif 0 <= self._mode < len(MODE_NAMES):
+            mode = MODE_NAMES[self._mode]
         else:
             mode = str(self._mode)
         return {
@@ -902,7 +1076,7 @@ class MainWindow(QWidget):
             "样本数": "%d" % self.recorder.count,
             "时长": "%.3f s" % self.recorder.duration(),
             "运行模式": mode,
-            "故障": "/".join(fault_texts(fault)) if fault else "无",
+            "故障": "未知" if fault is None else "/".join(fault_texts(fault)),
             "读数": "Iq=%s Iq_set=%s vel=%s vel_set=%s Vbus=%s" %
                     (rd("Iq"), rd("Iq_set"), rd("vel"), rd("vel_set"), rd("Vbus")),
             "参数": ("电流Kp=%s 电流Ki=%s 电流BW=%s "
@@ -1049,16 +1223,18 @@ class MainWindow(QWidget):
         if self.recorder.is_active():
             for vals in frames:
                 self.recorder.append(vals)
-            if self.recorder.duration() >= self.record_max_sec:
-                self._stop_record(auto=True)
         if not self._frozen:
             for vals in frames:
                 self.store.append(vals)
         if frames:
             self._last_waveform_at = time.monotonic()
             self._update_fault(frames[-1])
+            self._update_nfo_feedback(frames[-1])
             self.plot_top.update()
             self.plot_main.update()
+        if self.recorder.is_active() and self.recorder.duration() >= self.record_max_sec:
+            self._stop_record(auto=True)
+        self._progress_nfo_start()
         self.overview.set_window(self.plot_main.t_left(), self.plot_main.t_span)
 
         vals = self.store.latest_values()
@@ -1138,9 +1314,13 @@ class MainWindow(QWidget):
         code = self._last_fault
         active = code not in (None, 0)
         connected = self.io.is_open()
-        self.btn_enable.setEnabled(connected and not active)
+        can_enable = connected and not active and not self._nfo_busy()
+        if self._mode == NFO_MODE:
+            can_enable = can_enable and not self.demo and self._nfo_stage == 0
+        self.btn_enable.setEnabled(can_enable)
         self.btn_clear_fault.setEnabled(connected and active)
         self._update_calibration_button()
+        self._refresh_nfo_controls()
         if code is None:
             self.lbl_fault.setText("—")
         elif code == 0:
@@ -1154,7 +1334,8 @@ class MainWindow(QWidget):
         # 状态灯 (故障码来自固件解析, 位掩码用 & 判断)
         w = self.left.status_widgets
         self._set_dot(w["enabled"],
-                      theme.GREEN if self._enable_requested else theme.FG_FAINT)
+                      theme.GREEN if self._enable_requested or self._nfo_stage in NFO_STAGES
+                      else theme.FG_FAINT)
         self._set_dot(w["ok"], theme.GREEN if code == 0 else theme.FG_FAINT)
         for key, _name, kind in STATUS_ITEMS:
             if isinstance(kind, int):

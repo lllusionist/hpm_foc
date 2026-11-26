@@ -17,9 +17,16 @@ tController Controller;
 #define VEL_BOOST_GAIN 1.0f
 #define VEL_BOOST_FULL_VEL 0.5f
 #define VEL_BOOST_END_VEL 1.0f
+/* NFO 角度和估速都受电压模型误差影响。降低速度 PI 带宽，避免
+ * 速度纹波经 Iq 给定反馈到电流环，放大磁链和角度纹波。 */
+#define NFO_VEL_KP_SCALE (1.0f / 3.0f)
+#define NFO_VEL_KI_SCALE 0.30f
+#define NFO_VEL_RAMP_LIMIT_RPS_S 5.0f
+#define NFO_REVERSAL_VEL_RAMP_LIMIT_RPS_S NFO_VEL_RAMP_LIMIT_RPS_S
 
 static bool friction_boost;
 static bool friction_ff_en = true;
+static bool nfo_reversal_was_active;
 static position_profile_t motion_profile;
 
 static void reset_position_profile(float position)
@@ -108,10 +115,11 @@ void CONTROLLER_reset(void)
 	Controller.input_velocity = 0.0f;
 	Controller.input_current = 0.0f;
 
-	Controller.input_position_buffer = th_meas;
-	Controller.input_velocity_buffer = 0.0f;
-	Controller.input_current_buffer = 0.0f;
-
+	/* 指令缓冲 (input_*_buffer) 代表"用户最后一次命令", 不属于内部状态,
+	 * 复位时不能清掉 —— 进入 RUN 的那一拍要靠 apply_pending_inputs()
+	 * 把它取出来。若在这里清零, "先给速度/电流再使能"这种最自然的用法
+	 * 永远拿到 0 给定 (实测无感接管后速度环以 0 给定对 7rps 反向出力)。
+	 * 全局 Controller 静态零初始化, 无需在此清缓存。 */
 	Controller.pos_setpoint = th_meas;
 	Controller.vel_setpoint = 0.0f;
 	Controller.cur_setpoint = 0.0f;
@@ -119,6 +127,7 @@ void CONTROLLER_reset(void)
 		reset_position_profile(th_meas);
 
 	Controller.vel_integrator = 0;
+	nfo_reversal_was_active = false;
 
 	friction_boost = false;
 
@@ -133,12 +142,29 @@ void CONTROLLER_reset(void)
 
 int CONTROLLER_set_op_mode(tControlMode mode)
 {
+	/* 模式切换由任务层延后执行, 而用户往往紧接着就下发指令
+	 * (典型顺序: 设模式 -> 给速度 -> 使能)。CONTROLLER_reset() 会清空
+	 * 指令缓冲, 于是"先给速度再使能"拿到的永远是 0 给定 —— 实测无感
+	 * 接管后速度环以给定 0 对实际 7 rps 反向出力, 把电机刹停。
+	 * 缓冲代表"用户最后一次命令", 不属于内部状态, 跨模式切换应保留。 */
+	float vbuf;
+	float ibuf;
+	float pbuf;
+
 	if (mode == CONTROL_MODE_POSITION_PROFILE &&
 	    Controller.ctrl_mode == CONTROL_MODE_POSITION_PROFILE)
 		return 0;
 
+	vbuf = Controller.input_velocity_buffer;
+	ibuf = Controller.input_current_buffer;
+	pbuf = Controller.input_position_buffer;
+
 	Controller.ctrl_mode = mode;
 	CONTROLLER_reset();
+
+	Controller.input_velocity_buffer = vbuf;
+	Controller.input_current_buffer = ibuf;
+	Controller.input_position_buffer = pbuf;
 
 	return 0;
 }
@@ -223,6 +249,25 @@ void CONTROLLER_sync_callback(void)
 	Controller.target_reached = false;
 }
 
+/* 使能瞬间把使能前下发的指令补上.
+ * sync_callback 在非 RUN 时直接 return, 只写缓冲; 若之后没有时机取出,
+ * "先给速度再使能"这种最自然的用法拿到的就是 0 给定 —— 实测接管后速度环
+ * 以给定 0 对实际 7 rps 反向出力, 把电机刹停。位置模式不补取, 避免使能
+ * 瞬间朝旧目标运动。
+ *
+ * 必须由 FSM 在 CONTROLLER_reset() 之后调用: 之前把它放在 CONTROLLER_loop
+ * 里按 stage 边沿触发, 与 FSM 的 reset 存在竞争 —— 若 reset 后执行,
+ * 刚补上的给定又会被清零 (实测台架仍拿到 0 给定)。 */
+void CONTROLLER_apply_pending(void)
+{
+	Controller.input_current = Controller.input_current_buffer;
+	Controller.input_velocity = Controller.input_velocity_buffer;
+	if ((Controller.ctrl_mode == CONTROL_MODE_POSITION_FILTER) ||
+	    (Controller.ctrl_mode == CONTROL_MODE_POSITION_PROFILE))
+		Controller.input_position = Controller.input_position_buffer;
+	Controller.target_reached = false;
+}
+
 // 5 kHz 外环生成电流给定；电流环在 ADC 中断中执行。
 void CONTROLLER_loop(void)
 {
@@ -288,8 +333,38 @@ void CONTROLLER_loop(void)
 	if ((stage != RUN) && (stage != ANTICOGGING))
 		return;
 
-	const float vel_meas = encoder.vel; // rps
+	/* 无感预定位 / I-f 阶段由 ADC 中断给定电流。速度环积分在启动时清零，
+	 * 此处提前返回，避免被抢占后覆盖 ADC 接管时发布的积分和 Iq 给定。 */
+	if (foc_sensorless_override_idq()) {
+		/* 速度给定必须跟随实际转速: 本函数在覆盖分支提前返回, 上面的
+		 * 速度斜坡不会执行, 给定会一直停在 0。接管瞬间就变成
+		 * "给定 0 vs 实际 5.7 rps", 速度环反向出力把电机拖停, 磁链随之
+		 * 崩溃 (2026-11-25 实测 flux 掉到 0.001 mWb)。
+		 *
+		 * 这里必须用 I-f 频率换算的转速, 不能用 encoder.vel: 无感启动
+		 * 时编码器可能根本没接, encoder.vel 为 0 或陈旧值, 又会退回
+		 * "给定 0"。foc_sensorless_speed_rps() 在 ALIGN/I-f/HANDOVER
+		 * 阶段直接返回 if_hz/极对数, 与转子实际转速一致。 */
+		Controller.vel_setpoint = foc_sensorless_speed_rps();
+		Controller.cur_setpoint = 0.0f;
+		Controller.target_reached = false;
+		FOC.Id_set = 0.0f;
+		return;
+	}
+
+	/* 速度反馈: 编码器; NFO 接管后改用观测器电角速度 / 极对数 */
+	bool nfo_active = foc_sensorless_nfo_active();
+	bool nfo_reversal = nfo_active && foc_sensorless_reversal_active();
+	float vel_meas = encoder.vel; // rps
+	if (nfo_active)
+		vel_meas = foc_sensorless_speed_rps();
+	bool nfo_reversal_just_started =
+		nfo_reversal && !nfo_reversal_was_active;
+	bool nfo_reversal_just_ended =
+		!nfo_reversal && nfo_reversal_was_active;
+	nfo_reversal_was_active = nfo_reversal;
 	float vel_des = 0.0f;
+	bool nfo_settling = foc_sensorless_nfo_settling();
 
 	switch (Controller.ctrl_mode) {
 	case CONTROL_MODE_CURRENT_RAMP: {
@@ -302,16 +377,32 @@ void CONTROLLER_loop(void)
 	} break;
 
 	case CONTROL_MODE_VELOCITY_RAMP: {
-		float max_step_size =
-		    ABS(CTRL_PERIOD * Config.velocity_ramp_rate);
-		float full_step =
-		    Controller.input_velocity - Controller.vel_setpoint;
-		float step = CLAMP(full_step, -max_step_size, max_step_size);
-		Controller.vel_setpoint += step;
-		Controller.cur_setpoint =
-		    Config.current_ff_gain * (step / CTRL_PERIOD);
+		if (nfo_settling) {
+			/* override_idq 在 I-f 阶段一直把 vel_setpoint 跟到 I-f 频率。
+			 * 接管后保留该值 200ms，让速度 PI 维持接管转速，并暂停目标斜坡
+			 * 与加速度前馈。稳定期结束后再从这个给定平滑转向用户目标。 */
+			Controller.cur_setpoint = 0.0f;
+		} else {
+			float max_step_size =
+			    ABS(CTRL_PERIOD * Config.velocity_ramp_rate);
+			/* 从 I-f 接管速度转向低速给定时，急减速会把转子
+			 * 制动到观测下限以下。NFO 以较慢的轨迹跟踪新给定。 */
+			if (nfo_active) {
+				float nfo_ramp_rate = nfo_reversal ?
+					NFO_REVERSAL_VEL_RAMP_LIMIT_RPS_S :
+					NFO_VEL_RAMP_LIMIT_RPS_S;
+				max_step_size = MIN(max_step_size,
+						     CTRL_PERIOD * nfo_ramp_rate);
+			}
+			float full_step =
+			    Controller.input_velocity - Controller.vel_setpoint;
+			float step = CLAMP(full_step, -max_step_size, max_step_size);
+			Controller.vel_setpoint += step;
+			Controller.cur_setpoint =
+			    Config.current_ff_gain * (step / CTRL_PERIOD);
+		}
 
-		if (!Controller.target_reached) {
+		if (!nfo_settling && !Controller.target_reached) {
 			if (ABS(Controller.input_velocity - vel_meas) <
 			    Config.target_velcity_window) {
 				Controller.target_reached = true;
@@ -379,11 +470,22 @@ void CONTROLLER_loop(void)
 		}
 		vel_kp *= boost;
 		vel_ki *= boost;
+		if (nfo_active) {
+			vel_kp *= nfo_reversal ? 1.0f : NFO_VEL_KP_SCALE;
+			vel_ki *= NFO_VEL_KI_SCALE;
+		}
 
 		float v_err = vel_des - vel_meas;
+		if (nfo_reversal_just_started || nfo_reversal_just_ended) {
+			/* 桥接期间速度 PI 始终闭环。换向桥接开始和 NFO 重锁结束时，
+			 * 用实测 Iq 初始化积分项，避免角度源切换造成转矩阶跃。 */
+			Controller.vel_integrator = CLAMP(
+				FOC.Iq - iq_set - vel_kp * v_err,
+				-current_limit, current_limit);
+		}
 		float integral = Controller.vel_integrator +
 				 (vel_ki * CTRL_PERIOD) * v_err;
-		/* 按 TI 的顺序先限幅本拍积分，总输出叠加前馈后再限幅。 */
+		/* 按 TI 顺序先限幅积分，再合成总电流给定。 */
 		Controller.vel_integrator =
 		    CLAMP(integral, -current_limit, current_limit);
 		iq_set += vel_kp * v_err;

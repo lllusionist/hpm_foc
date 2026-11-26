@@ -8,11 +8,14 @@
 #include <stdio.h>
 
 #define PWM HPM_PWM0
-/* 载波频率: 20k->40k 是为了压 9µH 电机(5210)的电流纹波 (ΔI ∝ 1/f).
- * 代价: 死区电压误差翻倍(100ns/25µs ≈ 96mV, 对 0.03Ω 约 3.2A)、
- * 开关损耗和 ADC 中断负载翻倍. CURRENT_MEASURE_PERIOD / 死区补偿 /
- * 电流环积分 / 角度外推都由这个宏派生. */
-#define PWM_FREQ_HZ (40000U) /* 载波频率 */
+/* 载波频率: 回到 20kHz (roadmap §9.6 验证方案).
+ * 40kHz 下 ADC 串行队列(Ia->Ib->Ic)最后一路的 S/H 窗口会撞上开关沿,
+ * 导致带载 3rps 时相电流出现连续 5~23 拍的 ±2.9A 采样坏点(坏点率~20%),
+ * 污染电流环与 NFO 的 αβ 电流输入 → NFO 磁链估计偏高、角差大。
+ * 20kHz 把坏点重合带移开(ΔI 稍增大但仍在 8A 保护内, 仿真已确认),
+ * 换来干净的电流采样。CURRENT_MEASURE_PERIOD / 死区补偿 / 电流环积分 /
+ * 角度外推 / VOFA 分频都由这个宏派生, 改一处即全同步。 */
+#define PWM_FREQ_HZ (20000U) /* 载波频率 */
 #define CURRENT_MEASURE_PERIOD (float)(1.0f / (float)PWM_FREQ_HZ)
 /* 软件死区保持 0: FD6288 自带 100ns 互锁, MOSFET td(off)+tf ≈ 27ns,
  * 100ns 足够防直通 (再加只会增大死区误差). 死区电压误差由

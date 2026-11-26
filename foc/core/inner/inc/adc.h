@@ -16,6 +16,11 @@ typedef void (*adc_callback_t)(uint16_t ia, uint16_t ib, uint16_t ic);
 void adc_init(void);
 void adc1_init(void);
 bool adc1_read_all(uint16_t *va, uint16_t *vb, uint16_t *vc, uint16_t *vbus);
+/* 软件触发一次相电压/母线转换 (电流环 ISR 每 2 拍调用一次). */
+void adc1_request_voltages(void);
+/* 读取最新一帧相电压/母线 (触发后隔一拍再读); false = 无新帧 */
+bool adc1_latest_voltages(uint16_t *va, uint16_t *vb, uint16_t *vc,
+			  uint16_t *vbus);
 bool adc1_read_ibus(uint16_t *ibus);
 bool adc_current_snapshot(uint16_t *ia, uint16_t *ib, uint16_t *ic);
 void adc_callback_set(adc_callback_t sink);

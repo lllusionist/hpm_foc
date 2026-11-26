@@ -52,7 +52,7 @@ void adc_init(void)
 {
 	adc16_config_t cfg;
 	adc16_channel_config_t ch_cfg;
-	adc16_pmt_config_t pmt_cfg;
+	adc16_pmt_config_t pmt_cfg = {0};
 	trgm_output_t trgm_cfg;
 
 	clock_add_to_group(clock_adc0, 0);
@@ -131,7 +131,8 @@ void adc1_init(void)
 {
 	adc16_config_t cfg;
 	adc16_channel_config_t ch_cfg;
-	adc16_pmt_config_t pmt_cfg;
+	adc16_pmt_config_t pmt_cfg = {0};
+	trgm_output_t trgm_cfg;
 
 	clock_add_to_group(clock_adc1, 0);
 	clock_set_adc_source(clock_adc1, clk_adc_src_ahb0);
@@ -174,6 +175,20 @@ void adc1_init(void)
 	HPM_IOC->PAD[IOC_PAD_PF18].FUNC_CTL = IOC_PAD_FUNC_CTL_ANALOG_MASK;
 	HPM_IOC->PAD[IOC_PAD_PF19].FUNC_CTL = IOC_PAD_FUNC_CTL_ANALOG_MASK;
 	HPM_IOC->PAD[IOC_PAD_PF22].FUNC_CTL = IOC_PAD_FUNC_CTL_ANALOG_MASK;
+
+	/* 相电压队列**不做硬件触发**, 由电流环 ISR 隔拍软件触发一次
+	 * (adc1_request_voltages)。
+	 *
+	 * 为什么放弃 PWM 同步硬件触发: ADC1 队列 4 路比 ADC0 的 3 路慢,
+	 * ADC0 ISR 触发时 ADC1 要么没转完、要么下一帧刚开始写同一块 DMA
+	 * 缓冲, 元数据校验永远不过 -> 快照卡在旧值 (实测三相电压恒定、
+	 * std 仅 0.2V)。也试过给 ADC1 开独立完成中断, 但 20 kHz 下两个
+	 * ISR 串行执行顶爆 50µs 预算, 一使能就 FOC_FAULT_ADC。
+	 *
+	 * 折中: 触发后隔一拍 (50µs) 再读 —— 此时整帧早已写完, 而下一次
+	 * 触发在 100µs 之后, DMA 缓冲绝对静止, 帧一定完整。
+	 * 代价: 电压比电流滞后 1 拍 (50µs ≈ 2° 电角度), 观测器可接受。 */
+	(void)trgm_cfg;
 }
 
 bool adc1_read_ibus(uint16_t *ibus)
@@ -204,7 +219,54 @@ bool adc1_read_ibus(uint16_t *ibus)
 	return false;
 }
 
-/* 软触发 ADC1 抢占队列, 只接受完整帧 */
+/* 软件触发一次相电压/母线转换 (由电流环 ISR 每 2 拍调用一次).
+ * 触发后要隔一拍再读: 见 adc1_init 里关于时序的说明。 */
+void adc1_request_voltages(void)
+{
+	adc16_trigger_pmt_by_sw(HPM_ADC1, ADC1_TRIG_CH);
+}
+
+/* 读"最新一帧"相电压/母线.
+ *
+ *   - 队列由 adc1_request_voltages() 软件触发, 不再有硬件触发在写;
+ *   - 只在完成标志置位时读, 天然保证帧完整;
+ *   - 返回 false 表示自上次读取以来没有新帧 (不是错误)。
+ *
+ * 滞后: 调用方在触发后的下一拍读取, 因此这一帧比电流旧 1 个 PWM 周期
+ * (50µs, 约 2° 电角度)。
+ */
+bool adc1_latest_voltages(uint16_t *va, uint16_t *vb, uint16_t *vc, uint16_t *vbus)
+{
+	if (!(HPM_ADC1->TRG_CMPT_FLAG & (1U << ADC1_TRIG_CH)))
+		return false;
+	for (uint8_t ch = 0; ch < ADC1_QUEUE_LEN; ch++) {
+		volatile adc16_pmt_dma_data_t *sample =
+		    &adc1_dma_buf[ADC1_DMA_OFFSET + ch];
+
+		if (sample->trig_ch != ADC1_TRIG_CH ||
+		    sample->seq_num != ch ||
+		    sample->adc_ch != adc1_ch_tab[ch]) {
+			/* 清标志让下一次触发重新来; 不清会死锁 */
+			HPM_ADC1->TRG_CMPT_FLAG = (1U << ADC1_TRIG_CH);
+			bad_voltage_frames++;
+			return false;
+		}
+	}
+	*va = adc1_dma_buf[ADC1_DMA_OFFSET].result;
+	*vb = adc1_dma_buf[ADC1_DMA_OFFSET + 1U].result;
+	*vc = adc1_dma_buf[ADC1_DMA_OFFSET + 2U].result;
+	*vbus = adc1_dma_buf[ADC1_DMA_OFFSET + 3U].result;
+	HPM_ADC1->TRG_CMPT_FLAG = (1U << ADC1_TRIG_CH);
+	return true;
+}
+
+/* 软触发 ADC1 抢占队列, 只接受完整帧.
+ *
+ * ⚠️ 运行时禁止调用: TRG0B 已由 PWM0_TRGO_0 以 20kHz 硬件触发 (PWM 计数器
+ * 在 pwm_init() 里就已启动, 失能只是强制输出无效电平, 计数器/TRGO 不停)。
+ * 软件触发同一队列会抢 DMA 缓冲和 TRG_CMPT_FLAG, 触发 TRIG_SW/HW_CFLCT,
+ * 并让 ISR 读到撕裂帧。仅保留给离线/出厂诊断 (须先断开硬件触发)。
+ * 上电中点标定与 1kHz 电压换算都只读 ISR 发布的快照, 不调用本函数。 */
 bool adc1_read_all(uint16_t *va, uint16_t *vb, uint16_t *vc, uint16_t *vbus)
 {
 	for (uint8_t i = 0; i < ADC1_QUEUE_LEN; i++)

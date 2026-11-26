@@ -16,7 +16,7 @@ typedef struct sController {
 	int ctrl_mode; /* 当前控制模式 */
 
 	volatile float input_position; /* 位置输入 (锁存值) */
-	float input_velocity; /* 速度输入 */
+	volatile float input_velocity; /* 速度输入，电流环 ISR 同时用于无感换向判据 */
 	float input_current;  /* 电流输入 */
 
 	float input_position_buffer; /* 位置输入缓冲 (命令写入) */
@@ -24,7 +24,7 @@ typedef struct sController {
 	float input_current_buffer;
 
 	float pos_setpoint; /* 位置设定点 */
-	float vel_setpoint; /* 速度设定点 */
+	volatile float vel_setpoint; /* 速度设定点，NFO 桥接 ISR 读取 */
 	float cur_setpoint; /* 电流设定点 */
 
 	bool input_updated;	   /* 输入更新标志位 */
@@ -50,6 +50,9 @@ void CONTROLLER_reset(void);
 void CONTROLLER_set_friction_ff(uint8_t en);
 uint8_t CONTROLLER_get_friction_ff(void);
 void CONTROLLER_sync_callback(void);
+/* 把"使能前下发的指令缓冲"取到生效值。必须在 CONTROLLER_reset() 之后调用
+ * (reset 会清生效值), 由 FSM 进入 RUN 时执行, 保证时序确定。 */
+void CONTROLLER_apply_pending(void);
 int CONTROLLER_set_op_mode(tControlMode mode);
 int CONTROLLER_set_home(void);
 void CONTROLLER_update_input_pos_filter_gain(float bw);

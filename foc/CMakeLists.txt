@@ -53,11 +53,14 @@ sdk_app_src(core/inner/src/log.c)
 sdk_app_src(core/inner/src/sys.c)
 sdk_app_src(core/inner/src/adc.c)
 sdk_app_src(core/inner/src/tim.c)
-sdk_app_src(core/inner/src/spi.c)
+# CMake 的 HPM SDK 已编译 components/spi/hpm_spi.c。项目中的同名本地副本
+# 仍由 SES 工程引用，但不能再加入 GCC/CMake 目标，否则会产生重复定义。
 sdk_app_src(core/inner/src/dma.c)
 sdk_app_src(core/inner/src/cdc_acm.c)
 sdk_app_src(core/outer/src/foc.c)
 sdk_app_src(core/outer/src/nfo.c)
+sdk_app_src(core/outer/src/nfo_takeover.c)
+sdk_app_src(core/outer/src/sensorless.c)
 sdk_app_src(core/outer/src/foc_task.c)
 sdk_app_src(core/outer/src/foc_cal.c)
 sdk_app_src(core/outer/src/anticog.c)
@@ -72,4 +75,9 @@ sdk_app_src(core/outer/src/usb_driver.c)
 
 # 只用 SES, 不生成 IAR 工程
 set(EXCLUDED_IDE_IAR 1)
+
+# GCC/newlib-nano 构建需要显式链接 libm (sqrtf/cosf/sinf/fabsf 等)。
+# SES 会自动链接其自带运行库, 故 emProject 无需此项; 这里只影响 CMake 构建。
+sdk_link_libraries(m)
+
 generate_ide_projects()

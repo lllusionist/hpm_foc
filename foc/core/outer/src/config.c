@@ -45,9 +45,12 @@ void CONFIG_apply_motor_profile(int32_t profile)
 		Config.current_ctrl_bw = 300.0f;
 		Config.current_ramp_rate = 200.0f;
 		Config.velocity_ramp_rate = 50.0f;
-		// Kt 为 4310 的 1/8.6, 增益按 J≈1.5e-4
-		Config.vel_p_gain = 3.31f;
-		Config.vel_i_gain = 104.1f;
+		// 5210 实测惯量 J≈2e-5 (原按 1.5e-4 整定, 差 7 倍), 原增益
+		// 3.31/104.1 把速度环交越推到 75Hz, 在 3rps 处持续自激
+		// (实测 70.8Hz, Iq 峰峰值 5.0A)。按辨识惯量重算并留 2 倍余量,
+		// 实测 0.66/20.8: Iq 峰峰 0.93A、NFO 角差 22°->13°。
+		Config.vel_p_gain = 0.66f;
+		Config.vel_i_gain = 20.8f;
 		Config.calib_drag_v_min = 0.55f; // 只用于打印
 		// 同速校验时不被齿槽卡停
 		Config.calib_flux_iq_gain = 1.5f;
@@ -70,7 +73,7 @@ void CONFIG_apply_motor_profile(int32_t profile)
 		// 极对数已知, 磁链待标定
 		Config.pole_pairs = 7;
 		Config.flux_linkage = 0.0f;
-		Config.current_limit = 8.0f;
+		Config.current_limit = 15.0f;
 		Config.velocity_limit = 50.0f;
 		Config.protect_over_current = 12.0f;
 		Config.protect_i_bus_max = 8.0f;

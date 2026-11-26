@@ -10,10 +10,34 @@
 
 uint8_t send_buf[MAX_BUFFER_SIZE];
 
+#define VOFA_RING 64
+static volatile uint16_t vofa_head = 0;
+static volatile uint16_t vofa_tail = 0;
+static volatile uint16_t vofa_queue_high_water = 0;
+static volatile uint32_t vofa_queue_drop_count = 0;
+static volatile uint32_t vofa_wave_tx_ok_count = 0;
+static volatile uint32_t vofa_wave_tx_reject_count = 0;
+static volatile uint32_t vofa_task_loop_count = 0;
+static volatile uint32_t vofa_wave_send_call_count = 0;
+
 /* 读取设备参数的请求标志 (由 USB 命令置位, 在 vofa 任务包边界发出, 避免拆包) */
 static volatile uint8_t cfg_dump_req = 0;
 /* 读取标准状态字的请求标志 (0x62) */
 static volatile uint8_t sw_dump_req = 0;
+/* 20kHz 环形录波上传请求 (0x6D 置位) */
+static volatile uint8_t trace_dump_req = 0;
+
+static uint16_t vofa_queue_depth(uint16_t head, uint16_t tail)
+{
+	if (head >= tail)
+		return (uint16_t)(head - tail);
+	return (uint16_t)(VOFA_RING - tail + head);
+}
+
+void vofa_request_trace(void)
+{
+	trace_dump_req = 1;
+}
 
 void vofa_request_config(void)
 {
@@ -25,20 +49,40 @@ void vofa_request_statusword(void)
 	sw_dump_req = 1;
 }
 
-/* 以一行 ASCII 回传标准状态字: $FOCSW,STATUS=0xXX,ERRORS=0xXX,ARM=%d,ON=%d,REACH=%d\n */
+/* 以一行 ASCII 回传驱动状态和启动诊断。 */
 static bool vofa_send_statusword(void)
 {
-	static char line[64];
+	static char line[512];
+	uint16_t head = vofa_head;
+	uint16_t tail = vofa_tail;
+	uint16_t queue_depth = vofa_queue_depth(head, tail);
 
 	/* target_reached 属 Controller 语义, 发送时动态同步 (不跨层维护) */
 	FOC.statusword.status.target_reached = Controller.target_reached ? 1 : 0;
 
 	int n = snprintf(
 	    line, sizeof(line),
-	    "$FOCSW,STATUS=0x%04X,ERRORS=0x%04X,ARM=%d,ON=%d,REACH=%d\n",
+	    "$FOCSW,STATUS=0x%04X,ERRORS=0x%04X,ARM=%d,ON=%d,REACH=%d,"
+	    "STAGE=%d,ADC=%d,ADCFR=%lu,SL=%d,START=%ld,HBCNT=%lu,HBAGE=%lu,"
+	    "SLHZ=%.2f,VH=%u,VT=%u,VQ=%u,VQMAX=%u,VDROP=%lu,"
+	    "VTXOK=%lu,VTXFAIL=%lu,VLOOP=%lu,VSEND=%lu,TREQ=%u,"
+	    "STEP=%u,TRACE=%u\n",
 	    FOC.statusword.status.status_code, FOC.statusword.errors.errors_code,
 	    (int)FOC.statusword.status.armed, (int)FOC.statusword.status.switched_on,
-	    (int)FOC.statusword.status.target_reached);
+	    (int)FOC.statusword.status.target_reached, (int)foc_get_stage(),
+	    (int)FOC.adc_ready, (unsigned long)FOC.adc_current_frames,
+	    (int)FOC.sl_state, (long)foc_sensorless_start_result(),
+	    (unsigned long)foc_heartbeat_count(),
+	    (unsigned long)foc_heartbeat_age_ms(),
+	    (double)FOC.sl_if_hz, (unsigned)head, (unsigned)tail,
+	    (unsigned)queue_depth, (unsigned)vofa_queue_high_water,
+	    (unsigned long)vofa_queue_drop_count,
+	    (unsigned long)vofa_wave_tx_ok_count,
+	    (unsigned long)vofa_wave_tx_reject_count,
+	    (unsigned long)vofa_task_loop_count,
+	    (unsigned long)vofa_wave_send_call_count,
+	    (unsigned)trace_dump_req,
+	    (unsigned)FOC_step_state(), (unsigned)foc_trace_state());
 	if (n <= 0 || n >= (int)sizeof(line) - 1)
 		return false;
 	return cdc_acm_transmit((const uint8_t *)line, (uint16_t)n);
@@ -52,11 +96,16 @@ static bool vofa_send_config(void)
 	int appended;
 	int n = snprintf(
 	    line, sizeof(line),
-	    "$FOCFG,CLIM=%.5g,VLIM=%.5g,POSKP=%.5g,VELKP=%.5g,VELKI=%.5g,"
+	    /* 相电压诊断放在最前面: VOFA 二进制流里偶发的 0x0A 会截断
+	     * ASCII 行, 放末尾就永远读不到。 */
+	    "$FOCFG,VAR=%u,VBR=%u,VCR=%u,VAM=%.0f,VBM=%.0f,VCM=%.0f,"
+	    "CLIM=%.5g,VLIM=%.5g,POSKP=%.5g,VELKP=%.5g,VELKI=%.5g,"
 	    "CURBW=%.5g,CURKP=%.5g,CURKI=%.5g,UV=%.5g,OV=%.5g,"
 	    "OP=%ld,INV=%ld,PP=%ld,TW=%.5g,PW=%.5g,VRR=%.5g,CRR=%.5g,"
 	    "PFBW=%.5g,CAL=%ld,R=%.5g,L=%.5g,LAM=%.5g,COG=%ld,"
-	    "PROF=%ld",
+	    "PROF=%ld,VSRC=%ld,VERR=%.5g",
+	    (unsigned)FOC.va_raw, (unsigned)FOC.vb_raw, (unsigned)FOC.vc_raw,
+	    FOC.Va_midpoint, FOC.Vb_midpoint, FOC.Vc_midpoint,
 	    Config.current_limit, Config.velocity_limit, Config.pos_p_gain,
 	    Config.vel_p_gain, Config.vel_i_gain, Config.current_ctrl_bw,
 	    Config.current_kp, Config.current_ki, Config.protect_under_voltage,
@@ -67,18 +116,22 @@ static bool vofa_send_config(void)
 	    Config.position_filter_bw, (long)Config.calib_valid,
 	    Config.phase_resistance, Config.phase_inductance,
 	    Config.flux_linkage, (long)Config.cogging_map_valid,
-	    (long)Config.motor_profile);
+	    (long)Config.motor_profile, (long)FOC.vsrc_measured, FOC.vsrc_err);
 	if (n <= 0 || n >= (int)sizeof(line) - 1)
 		return false;
 	if (foc_read_phase_trip(&trip)) {
 		appended = snprintf(
 		    line + n, sizeof(line) - (size_t)n,
 		    ",OCIA=%.5g,OCIB=%.5g,OCIC=%.5g,OCLIM=%.5g,"
-		    "OCPROF=%ld,OCFR=%lu,OCVR=%.5g,OCVL=%.5g",
+		    "OCPROF=%ld,OCFR=%lu,OCVR=%.5g,OCVL=%.5g,"
+		    "OCID=%.5g,OCIQ=%.5g,OCIQC=%.5g,OCVD=%.5g,OCVQ=%.5g,"
+		    "OCINTD=%.5g,OCINTQ=%.5g,OCANG=%.5g",
 		    trip.ia, trip.ib, trip.ic, trip.limit,
 		    (long)trip.motor_profile,
 		    (unsigned long)trip.frames_since_arm,
-		    trip.resistance_voltage, trip.inductance_amplitude);
+		    trip.resistance_voltage, trip.inductance_amplitude,
+		    trip.id, trip.iq, trip.iq_cmd, trip.vd, trip.vq,
+		    trip.int_d, trip.int_q, trip.angle);
 		if (appended > 0 && appended < (int)sizeof(line) - n - 1)
 			n += appended;
 	}
@@ -89,17 +142,41 @@ static bool vofa_send_config(void)
 /* 批量发送 */
 /* USB CDC 约 1000 包/s: ADC 分频采样入环形缓冲, 任务每 1ms 打包,
  * 有效采样率与 USB 包率解耦 */
-#define VOFA_NCH 31
-#define VOFA_RING 64 /* 环形缓冲样本数 */
+#define VOFA_NCH 53
 #define VOFA_BATCH_MAX (MAX_BUFFER_SIZE / (VOFA_NCH * 4 + 4))
 
 static float vofa_ring[VOFA_RING][VOFA_NCH];
-static volatile uint16_t vofa_head = 0;
-static volatile uint16_t vofa_tail = 0;
 
-void vofa_transmit(uint8_t *buf, uint16_t len)
+/* 按需上传通道掩码 (参考 dev_v1.1 的做法).
+ * 通道数到 49 时, 200Hz x 49ch x 4B = 39kB/s 已经把 USB CDC 撑爆:
+ * 实测台架录波从 200fps 掉到 6~20fps 并在 10s 后彻底断流, 等于看不
+ * 到任何故障现场。发送时按掩码裁剪通道, ISR 仍然采集全量快照。
+ * 分两个 32 位半区, 避免 64 位变量在 USB 中断与发送任务之间撕裂。 */
+static volatile uint32_t vofa_mask_lo = 0xFFFFFFFFu;
+static volatile uint32_t vofa_mask_hi = 0xFFFFFFFFu;
+
+void vofa_set_channel_mask(uint8_t part, uint32_t bits)
 {
-	cdc_acm_transmit(buf, len);
+	if (part == 0U)
+		vofa_mask_lo = bits;
+	else
+		vofa_mask_hi = bits;
+}
+
+void vofa_reset_channel_mask(void)
+{
+	vofa_mask_lo = 0xFFFFFFFFu;
+	vofa_mask_hi = 0xFFFFFFFFu;
+}
+
+uint32_t vofa_get_channel_mask(uint8_t part)
+{
+	return (part == 0U) ? vofa_mask_lo : vofa_mask_hi;
+}
+
+bool vofa_transmit(uint8_t *buf, uint16_t len)
+{
+	return cdc_acm_transmit(buf, len);
 }
 
 static void vofa_snapshot(float *d)
@@ -156,6 +233,28 @@ static void vofa_snapshot(float *d)
 	d[28] = FOC.nfo_flux;	     /* NFO估算磁链幅值 (Wb) */
 	d[29] = FOC.nfo_valid;	     /* NFO有效且与编码器角度一致 */
 	d[30] = FOC.nfo_flux_phase; /* NLFO磁链向量原始角度 (rad) */
+	d[31] = FOC.nfo_valpha;	    /* NFO输入α轴电压 (V) */
+	d[32] = FOC.nfo_vbeta;	    /* NFO输入β轴电压 (V) */
+	d[33] = FOC.duty_a_base;    /* 补偿前A相基准占空比 */
+	d[34] = FOC.duty_b_base;    /* 补偿前B相基准占空比 */
+	d[35] = FOC.duty_c_base;    /* 补偿前C相基准占空比 */
+	d[36] = FOC.duty_a_comp;    /* 补偿后A相实际占空比 */
+	d[37] = FOC.duty_b_comp;    /* 补偿后B相实际占空比 */
+	d[38] = FOC.duty_c_comp;    /* 补偿后C相实际占空比 */
+	d[39] = FOC.sl_state;       /* 无感状态机状态 0=IDLE 1=ALIGN 2=IF 3=HAND 4=NFO */
+	d[40] = FOC.sl_angle_err;   /* |NFO角 - I-f强制角| (rad), 接管判据 */
+	d[41] = FOC.sl_if_hz;       /* 当前 I-f 电频率 (Hz) */
+	d[42] = FOC.sl_vel_diff;    /* NFO 电角速度与 I-f 强制角速度之差的平滑值 */
+	d[43] = FOC.sl_hold_cnt;    /* 接管判据连续满足拍数 */
+	d[44] = FOC.sl_status;      /* 状态机失败原因 0正常 3超时 4未锁相 5失锁 */
+	d[45] = FOC.sl_ticks;       /* 状态机累计拍数 */
+	d[46] = FOC.adc_pp[0];      /* Ia 采样峰峰值 (A, 200ms 窗口) */
+	d[47] = FOC.adc_pp[1];      /* Ib 采样峰峰值 (A) */
+	d[48] = FOC.adc_pp[2];      /* Ic 采样峰峰值 (A) */
+	d[49] = FOC.vsrc_err;       /* 实测电压 与 占空比重建 的 αβ 差值 (V) */
+	d[50] = (float)FOC.vsrc_measured; /* 观测器电压来源 0=重建 1=实测 */
+	d[51] = FOC.control_phase;       /* 电流环实际控制角 (rad) */
+	d[52] = FOC.nfo_reversal_active; /* 桥接角来源 0关1编码器2NFO3模型 */
 }
 
 /* 由 ADC 中断按分频调用 */
@@ -166,18 +265,29 @@ void vofa_push_sample(void)
 	if (next == vofa_tail) {
 		/* 缓冲满: 丢弃本次最新样本 (不动 tail), 保留 ISR 只操作 head.
 		 * 原来是丢最旧 (修改 tail), ISR 和任务两个写者会竞争 tail */
+		vofa_queue_drop_count++;
 		return;
 	}
 
 	vofa_snapshot(vofa_ring[vofa_head]);
 	vofa_head = next;
+	uint16_t queue_depth = vofa_queue_depth(next, vofa_tail);
+	if (queue_depth > vofa_queue_high_water)
+		vofa_queue_high_water = queue_depth;
 }
 
 static uint8_t *vofa_pack(uint8_t *p, const float *d)
 {
-	uint8_t i;
+	uint32_t lo = vofa_mask_lo;
+	uint32_t hi = vofa_mask_hi;
+	uint32_t i;
 
 	for (i = 0; i < VOFA_NCH; i++) {
+		uint32_t sel = (i < 32U) ? ((lo >> i) & 1U) :
+					   ((hi >> (i - 32U)) & 1U);
+
+		if (sel == 0U)
+			continue;
 		memcpy(p, &d[i], 4);
 		p += 4;
 	}
@@ -193,19 +303,30 @@ static uint8_t *vofa_pack(uint8_t *p, const float *d)
 void vofa_send(void)
 {
 	uint8_t *p = send_buf;
+	uint16_t head = vofa_head;
+	uint16_t next_tail = vofa_tail;
 	uint16_t n = 0;
+	vofa_wave_send_call_count++;
 
-	while ((vofa_tail != vofa_head) && (n < VOFA_BATCH_MAX)) {
-		p = vofa_pack(p, vofa_ring[vofa_tail]);
-		vofa_tail = (uint16_t)((vofa_tail + 1U) % VOFA_RING);
+	while ((next_tail != head) && (n < VOFA_BATCH_MAX)) {
+		p = vofa_pack(p, vofa_ring[next_tail]);
+		next_tail = (uint16_t)((next_tail + 1U) % VOFA_RING);
 		n++;
 	}
 
-	if (n > 0U)
-		vofa_transmit(send_buf, (uint16_t)(p - send_buf));
+	if (n > 0U) {
+		if (vofa_transmit(send_buf, (uint16_t)(p - send_buf))) {
+			vofa_tail = next_tail;
+			vofa_wave_tx_ok_count++;
+		} else {
+			/* CDC 端点忙时保留队列, 避免成功状态看似正常但波形被静默丢弃。 */
+			vofa_wave_tx_reject_count++;
+		}
+	}
 }
 
 #define VOFA_PERIOD_MS 1 /* USB 发包周期 (ms): 1 = 1kHz */
+#define VOFA_TASK_PRIORITY 16U /* 高于 FOC(15), 低于编码器(20) */
 
 /* 电流阶跃数据整包上传: "$STEP,FS=..,N=..,CH=3,PRE=..\n" + n*3 个 float.
  * 分块发送并留间隔, 避免 CDC 上一次没发完就丢包. */
@@ -234,19 +355,53 @@ static void vofa_dump_step(void)
 	FOC_step_clear();
 }
 
+static void vofa_dump_trace(void)
+{
+	char hdr[72];
+	uint16_t n = foc_trace_count();
+	const uint8_t *p = (const uint8_t *)foc_trace_data();
+	uint32_t remaining = (uint32_t)n * FOC_TRACE_NCH * 4U;
+	int len = snprintf(hdr, sizeof(hdr),
+			   "$TRACE,FS=%lu,N=%u,CH=%u,NCH=%u,START=%u\n",
+			   (unsigned long)PWM_FREQ_HZ, (unsigned)n,
+			   (unsigned)(FOC_TRACE_NCH * 4U),
+			   (unsigned)FOC_TRACE_NCH,
+			   (unsigned)foc_trace_start());
+
+	if (len > 0)
+		vofa_transmit((uint8_t *)hdr, (uint16_t)len);
+	vTaskDelay(pdMS_TO_TICKS(5));
+	while (remaining > 0U) {
+		uint32_t chunk = (remaining > 1024U) ? 1024U : remaining;
+
+		vofa_transmit((uint8_t *)p, (uint16_t)chunk);
+		p += chunk;
+		remaining -= chunk;
+		vTaskDelay(pdMS_TO_TICKS(5));
+	}
+	foc_trace_clear();
+}
+
 static void Vofa_task(void *argument)
 {
-	TickType_t last = xTaskGetTickCount();
-
 	(void)argument;
 
 	for (;;) {
-		vTaskDelayUntil(&last, pdMS_TO_TICKS(VOFA_PERIOD_MS));
+		/* 遥测是尽力而为。错过周期后直接进入下一周期，不补跑历史周期。 */
+		vTaskDelay(pdMS_TO_TICKS(VOFA_PERIOD_MS));
+		vofa_task_loop_count++;
 		uint8_t st = FOC_step_state();
 
 		if (st == 2U) { /* 阶跃采完: 优先上传, 期间不发波形 */
 			vofa_dump_step();
-			last = xTaskGetTickCount(); /* 上传耗时不补跑 */
+			continue;
+		}
+		/* 20kHz 录波上传: 48KB, 会占用 CDC 约 250ms, 期间不发波形 */
+		if (trace_dump_req) {
+			trace_dump_req = 0;
+			if (foc_trace_state() != 0U) {
+				vofa_dump_trace();
+			}
 			continue;
 		}
 		/* 波形和参数回读共用 IN 端点，回包成功前保留请求。 */
@@ -269,7 +424,8 @@ static void Vofa_task(void *argument)
 
 void vofa_start(void)
 {
-	if (xTaskCreate(Vofa_task, "vofa", 512, NULL, 5, NULL) != pdPASS) {
+	if (xTaskCreate(Vofa_task, "vofa", 512, NULL, VOFA_TASK_PRIORITY,
+			NULL) != pdPASS) {
 		printf("vofa task create fail\n");
 		while (1) {
 		}
