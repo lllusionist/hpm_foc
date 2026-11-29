@@ -271,12 +271,14 @@ void foc_disarm(void);
 void foc_init(void);
 
 /* ---- 无感启动 (sensorless) ----
- * 启动链: 静态预定位 -> NFO 直接闭环。正常运行的角度源为 NFO。
+ * 静态预定位后可直接由 NFO 起转，或先经 I-f 升频再由 NFO 接管。
  * 编码器可在换向时桥接，停更保护在无感运行期间豁免。
  * 要求: 调用前电机必须处于失能/非 RUN 状态, 由本函数内部拉起。 */
-bool foc_sensorless_start(void);
+bool foc_sensorless_start(bool use_if);
+float foc_sensorless_if_handover_hz(void);
 /* 最近一次无感启动请求结果: 0=已接受, 1=未初始化, 2=已使能,
- * 3=状态机拒绝启动, 10+FSM状态=当前阶段不能启动, -1=尚无请求。 */
+ * 3=状态机拒绝启动, 4=模式不支持, 5=RUN 请求拒绝,
+ * 6=I-f 给定或限速无效, 10+FSM状态=当前阶段不能启动, -1=尚无请求。 */
 int32_t foc_sensorless_start_result(void);
 /* 中止无感链并回到编码器角度源 (不改变使能状态)。 */
 void foc_sensorless_abort(void);
@@ -286,7 +288,9 @@ bool foc_sensorless_active(void);
 bool foc_sensorless_override_idq(void);
 /* NFO 是否已接管角度。 */
 bool foc_sensorless_nfo_active(void);
+bool foc_sensorless_nfo_after_if(void);
 bool foc_sensorless_nfo_acquiring(void);
+float foc_sensorless_align_current(void);
 /* NFO 速度方向切换的低速过零窗口是否启用。 */
 bool foc_sensorless_reversal_active(void);
 bool foc_sensorless_reversal_uses_encoder(void);
@@ -300,6 +304,8 @@ float foc_sensorless_id_cmd(void);
 float foc_sensorless_iq_cmd(void);
 /* NFO 接管后的机械转速 (rps), 供速度环做反馈。 */
 float foc_sensorless_speed_rps(void);
+/* 电流模式限速用的 PLL 机械转速 (rps)，无可信估速时返回 NAN。 */
+float foc_sensorless_fast_speed_rps(void);
 
 /* 观测器的电压来源: 0 = 按占空比重建 (默认), 1 = PWM 同步实测相电压。
  * 运行时切换 (不写 Flash, 避免动配置版本导致标定失效)。 */

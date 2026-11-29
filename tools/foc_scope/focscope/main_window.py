@@ -351,6 +351,11 @@ class MainWindow(QWidget):
             "color:%s;background:#ffffff;border:1px solid #ccd2db;border-radius:6px;"
             "QToolButton:hover{background:#f1f4f9;}" % theme.ACCENT)
         row2.addWidget(self.btn_send_target)
+        self.cb_nfo_if = QCheckBox("I/f + NFO")
+        self.cb_nfo_if.setToolTip(
+            "勾选后，先由 I/f 升到接管转速，再切换到 NFO。\n"
+            "不勾选时，预定位后直接由 NFO 起转。")
+        row2.addWidget(self.cb_nfo_if)
         self.lbl_nfo_state = QLabel()
         self.lbl_nfo_state.setToolTip("闭环时显示 NFO 估算的机械转速。波形中的「电机转速」来自编码器。")
         row2.addWidget(self.lbl_nfo_state)
@@ -616,6 +621,8 @@ class MainWindow(QWidget):
                 connected and not parallel_running and field in self._device_config
             )
         self.btn_nfo_test.setEnabled(connected and not self.demo and not busy)
+        self.cb_nfo_if.setEnabled(connected and not self.demo and not parallel_running
+                                  and not busy and self._nfo_stage == 0)
         if not parallel_running:
             for idx, button in enumerate(self.mode_buttons):
                 button.setEnabled(not busy and (idx not in NFO_OP_MODES or not self._enable_requested))
@@ -660,6 +667,7 @@ class MainWindow(QWidget):
             return
         requested_at, target = self._nfo_start_request
         cfg, status = self._device_config, self._device_status
+        use_if = self.cb_nfo_if.isChecked()
         if now - requested_at >= NFO_REPLY_TIMEOUT:
             error = "未收到设备参数或状态，无感启动已取消"
         elif min(self._device_config_at, self._device_status_at) < requested_at:
@@ -671,6 +679,8 @@ class MainWindow(QWidget):
             error = "无感启动需要有效的电机标定参数"
         elif self._mode == NFO_CURRENT_MODE and cfg.get("NFOI") != 1:
             error = "设备固件需要更新才可使用 NFO 电流模式"
+        elif use_if and cfg.get("IFHZ", 0) <= 0:
+            error = "设备固件需要更新才可使用 I/f + NFO"
         elif cfg.get("OP") != NFO_OP_MODES[self._mode]:
             error = f"设备尚未确认控制模式，请失能后重新选择 {MODE_NAMES[self._mode]}"
         elif not self._nfo_target_valid(target, starting=True):
@@ -678,15 +688,19 @@ class MainWindow(QWidget):
                 error = "启动电流须为非零值，且处于设备限流范围内"
             else:
                 error = "目标速度幅值须在 NFO 有效门限与固件限速之间"
+        elif use_if and cfg["IFHZ"] > cfg["VLIM"] * cfg["PP"]:
+            error = "固件限速低于 I/f 接管转速，已取消启动"
         else:
             error = None
+            start_cmd = CMD["sensorless_start_if" if use_if else "sensorless_start"]
             if self.send(CMD["set_anticog"], 0.0):
                 blocked = self.cb_anticog.blockSignals(True)
                 self.cb_anticog.setChecked(False)
                 self.cb_anticog.blockSignals(blocked)
-                if self.send(CMD[self._target_key], target) and self.send(CMD["sensorless_start"]):
+                if self.send(CMD[self._target_key], target) and self.send(start_cmd):
                     self._nfo_start_until = time.monotonic() + NFO_REPLY_TIMEOUT
-                    self.statusbar.flash("已发送无感启动请求，等待预定位")
+                    start_mode = "I/f + NFO" if use_if else "NFO 直启"
+                    self.statusbar.flash(f"已发送 {start_mode} 请求，等待预定位")
         self._nfo_start_request = None
         self._show_fault()
         if error:
@@ -950,6 +964,7 @@ class MainWindow(QWidget):
 
     def _apply_target(self, mode, *, preserve=False):
         sensorless = mode in NFO_OP_MODES
+        self.cb_nfo_if.setVisible(sensorless)
         if mode == NFO_CURRENT_MODE:
             send_label, tooltip = "发送电流", "q 轴电流给定，单位 A。正负号决定转矩方向。"
         elif sensorless:

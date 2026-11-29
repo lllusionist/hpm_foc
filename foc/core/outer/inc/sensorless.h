@@ -17,9 +17,9 @@
 
 #define SL_TWO_PI 6.283185307179586f
 #define SL_VELOCITY_RAMP_LIMIT_RPS_S 5.0f
-#define SL_DIRECT_RAMP_LIMIT_RPS_S 2.0f
 #define SL_NFO_GRACE_S 0.20f
 #define SL_DIRECT_START_TIMEOUT_S 1.50f
+#define SL_IF_HANDOVER_DEFAULT_HZ 80.0f
 
 typedef enum {
 	SL_IDLE = 0,	/* 未启动, 角度源仍是编码器 */
@@ -39,6 +39,12 @@ typedef enum {
 	SL_ERR_NO_LOCK,	  /* 接管尝试次数用尽仍未锁相 */
 	SL_ERR_NFO_LOST,  /* 接管后 NFO 失效 */
 } sl_status_t;
+
+typedef enum {
+	SL_NFO_INVALID = 0,
+	SL_NFO_CONFIRMED,
+	SL_NFO_TRACKABLE,
+} sl_nfo_quality_t;
 
 typedef struct {
 	float align_current_a;	  /* 预定位电流 (A) */
@@ -92,7 +98,8 @@ typedef struct {
 	float ticks_f;	  /* 当前状态内累计时间 (s), 与 t_s 同步 */
 	float angle;	  /* 输出控制角 (rad, [0,2pi)) */
 	float elec_vel;	  /* 输出电角速度 (rad/s) */
-	float if_hz;	  /* 当前 I-f 电频率 (Hz) */
+	float if_hz;	  /* 当前 I-f 电频率幅值 (Hz) */
+	float if_direction; /* I-f 的转向，+1 或 -1 */
 	float angle_err;  /* 最近一次 |NFO角 - I-f角| (rad) */
 	uint32_t ticks;	  /* I-f 阶段总拍数 */
 	uint32_t hold_cnt;
@@ -119,6 +126,7 @@ bool sl_init(sl_t *sl, const sl_cfg_t *cfg);
 
 /* 从 IDLE 启动; 其它状态调用无效 (返回 false). */
 bool sl_start(sl_t *sl);
+bool sl_start_if(sl_t *sl, bool reverse);
 bool sl_start_direct(sl_t *sl);
 
 /* 中止并回到 IDLE, 保留配置. */
@@ -134,15 +142,15 @@ float sl_id_cmd(const sl_t *sl);
 float sl_iq_cmd(const sl_t *sl);
 /* 接管后 d 轴电流给定系数: 1 -> 0 (线性衰减), 用于无扰切换 */
 float sl_id_blend(const sl_t *sl);
-/* 接管后 d 轴电流给定绝对值 (= id_base * 衰减系数), 带符号 */
-float sl_id_ref(const sl_t *sl);
+/* 接管后的有符号 d 轴电流；直启时随 q 轴给定增长而退让。 */
+float sl_id_ref(const sl_t *sl, float iq_ref, float iq_target);
 
 /* 跟踪已锁相的 PLL 角度。输入为有限值，dt 为电流环周期。 */
 float sl_track_nfo_phase(float phase, float *elec_vel, float pll_phase,
 			 float pll_elec_vel, float dt);
 
-/* 推进一步. nfo_* 为观测器当拍输出. */
-void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
+/* 直启锁相前，nfo_valid 表示磁链转动可跟踪，锁相另有速度门槛。 */
+void sl_step(sl_t *sl, float dt, sl_nfo_quality_t quality, float nfo_phase,
 	     float nfo_elec_vel);
 
 #endif /* __SENSORLESS_H__ */

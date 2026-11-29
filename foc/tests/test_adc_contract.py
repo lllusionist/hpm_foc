@@ -155,8 +155,10 @@ class AdcContractTests(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("volatile float vel_setpoint", ctrl_header)
         self.assertIn("g_nfo_reversal_active ? g_nfo_reversal_elec_vel", FOC)
-        self.assertIn("SL_VELOCITY_RAMP_LIMIT_RPS_S;", CTRL)
-        self.assertIn("CTRL_PERIOD * ramp", CTRL)
+        self.assertRegex(
+            CTRL, r"if \(nfo_active && !nfo_reversal_ramp\)\s+"
+                  r"max_step_size = MIN\(max_step_size,\s*CTRL_PERIOD \*\s*"
+                  r"SL_VELOCITY_RAMP_LIMIT_RPS_S\);")
         self.assertIn("nfo_reversal ? 1.0f : NFO_VEL_KP_SCALE", CTRL)
 
     def test_nfo_voltage_reconstruction_matches_pwm_output_polarity(self):
@@ -341,7 +343,7 @@ class AdcContractTests(unittest.TestCase):
             FOC.index("float foc_sensorless_speed_rps") :
             FOC.index("void foc_set_vsrc_measured")
         ]
-        self.assertIn("g_sl.if_hz / (float)Config.pole_pairs", fn)
+        self.assertIn("g_sl.elec_vel / (M_2PI * (float)Config.pole_pairs)", fn)
         self.assertIn(
             "Controller.vel_setpoint = foc_sensorless_speed_rps();", CTRL
         )
@@ -395,7 +397,8 @@ class AdcContractTests(unittest.TestCase):
         """
         # 开环段 Iq 必须是可控固定值, 不能用 I·cos(blend_off):
         # blend_off≈−86° 时 cos 只剩 0.07, 开环 100ms 内转子会掉到反转。
-        self.assertRegex(FOC, r"g_sl_openloop_iq = g_sl_openloop_iq_set;")
+        self.assertRegex(FOC, r"g_sl_openloop_iq = g_sl.if_direction \*\s+"
+                              r"g_sl_openloop_iq_set;")
         self.assertNotRegex(
             FOC, r"g_sl_openloop_iq =\s+foc_sensorless_iq_hold\(\) \* cosf")
         self.assertRegex(FOC, r"Controller\.vel_integrator = g_sl_openloop_iq;")
@@ -424,7 +427,7 @@ class AdcContractTests(unittest.TestCase):
     def test_nfo_handover_publishes_current_before_next_speed_task(self):
         adc = FOC.split("if ((prev != SL_NFO) && (g_sl.state == SL_NFO))", 1)[1]
         entry, closed_loop = adc.split("if (g_sl.state == SL_NFO)", 1)
-        self.assertIn("float handover_iq = g_sl.cfg.handover_current_a;", entry)
+        self.assertIn("float handover_iq = foc_sensorless_iq_hold();", entry)
         self.assertIn("handover_iq *= cd;", entry)
         self.assertRegex(entry, r"FOC\.Iq_set = CLAMP\(handover_iq,")
         self.assertIn("iq_sl = CLAMP(FOC.Iq_set,", closed_loop)
@@ -530,11 +533,13 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("foc_clear_fault_req();", clear_branch)
 
     def test_sensorless_start_requires_idle_and_reports_rejection(self):
-        start_fn = FOC.split("bool foc_sensorless_start(void)", 1)[1].split(
+        start_fn = FOC.split("bool foc_sensorless_start(bool use_if)", 1)[1].split(
             "\n}", 1)[0]
         self.assertIn("if (stage != IDLE)", start_fn)
         self.assertIn("!foc_sensorless_mode_allowed(mode)", start_fn)
         self.assertIn("sl_start_direct(&g_sl)", start_fn)
+        self.assertIn("sl_start_if(&g_sl, target < 0.0f)", start_fn)
+        self.assertIn("id == USB_CMD_SENSORLESS_START_IF", USB)
         self.assertIn("g_sl_start_result = 10 + (int32_t)stage", start_fn)
         self.assertIn("if (!foc_request_stage(RUN))", start_fn)
         self.assertIn("g_sl_start_result = 5", start_fn)

@@ -1,4 +1,5 @@
 #include "sensorless.h"
+#include "nfo.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -59,7 +60,7 @@ void sl_default_config(sl_cfg_t *cfg)
 	cfg->handover_taper_hz = 20.0f; /* 从 60Hz 开始降流, 80Hz 接管时已降到 1.5A */
 	cfg->if_start_hz = 2.0f;
 	cfg->if_ramp_hz_per_s = 8.0f;
-	cfg->handover_hz = 80.0f;
+	cfg->handover_hz = SL_IF_HANDOVER_DEFAULT_HZ;
 	/* 转速一致性容差 2π*5 Hz: NFO 电角速度与 I-f 强制角速度之差.
 	 * 实测接管时 NFO 479 vs I-f 503 rad/s (差 24), 24 < 31.4 通过. */
 	cfg->handover_vel_tol = 31.4159f;
@@ -119,6 +120,7 @@ bool sl_init(sl_t *sl, const sl_cfg_t *cfg)
 	sl->lost_cnt = 0U;
 	sl->nfo_ticks = 0U;
 	sl->direct = false;
+	sl->if_direction = 1.0f;
 	sl->acquired = false;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
@@ -141,6 +143,7 @@ bool sl_start(sl_t *sl)
 	sl->lost_cnt = 0U;
 	sl->nfo_ticks = 0U;
 	sl->direct = false;
+	sl->if_direction = 1.0f;
 	sl->acquired = false;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
@@ -149,6 +152,14 @@ bool sl_start(sl_t *sl)
 	sl->elec_vel = 0.0f;
 	sl->if_hz = 0.0f;
 	sl->angle_err = 0.0f;
+	return true;
+}
+
+bool sl_start_if(sl_t *sl, bool reverse)
+{
+	if (!sl_start(sl))
+		return false;
+	sl->if_direction = reverse ? -1.0f : 1.0f;
 	return true;
 }
 
@@ -175,6 +186,7 @@ void sl_abort(sl_t *sl)
 	sl->lost_cnt = 0U;
 	sl->nfo_ticks = 0U;
 	sl->direct = false;
+	sl->if_direction = 1.0f;
 	sl->acquired = false;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
@@ -210,21 +222,23 @@ static float sl_if_current_now(const sl_t *sl)
 {
 	float start_hz;
 	float k;
+	float current;
 
 	if (sl->state == SL_HANDOVER)
-		return sl->cfg.handover_current_a;
+		return sl->if_direction * sl->cfg.handover_current_a;
 	if (sl->state != SL_IF_RAMP)
 		return 0.0f;
 
 	start_hz = sl->cfg.handover_hz - sl->cfg.handover_taper_hz;
 	if (sl->if_hz <= start_hz)
-		return sl->cfg.if_current_a;
+		return sl->if_direction * sl->cfg.if_current_a;
 
 	k = (sl->if_hz - start_hz) / sl->cfg.handover_taper_hz;
 	if (k > 1.0f)
 		k = 1.0f;
-	return sl->cfg.if_current_a +
-	       (sl->cfg.handover_current_a - sl->cfg.if_current_a) * k;
+	current = sl->cfg.if_current_a +
+		  (sl->cfg.handover_current_a - sl->cfg.if_current_a) * k;
+	return sl->if_direction * current;
 }
 
 /* 在固定坐标系把电流从 q 轴转移到 d 轴，避开单一静态方向的死点。 */
@@ -256,11 +270,23 @@ float sl_iq_cmd(const sl_t *sl)
 	return sl_if_current_now(sl);
 }
 
-float sl_id_ref(const sl_t *sl)
+float sl_id_ref(const sl_t *sl, float iq_ref, float iq_target)
 {
 	if (!sl)
 		return 0.0f;
-	return sl->id_base * sl_id_blend(sl);
+
+	float id = sl->id_base;
+
+	/* 直启时，转矩电流达到给定后释放预定位电流。 */
+	if (sl->direct) {
+		float iq = fabsf(iq_ref);
+		float target = fabsf(iq_target);
+
+		if (target > 0.0f && target < id)
+			iq *= id / target;
+		id = fmaxf(id - iq, 0.0f);
+	}
+	return id * sl_id_blend(sl);
 }
 
 float sl_id_blend(const sl_t *sl)
@@ -286,7 +312,7 @@ static void sl_enter_if(sl_t *sl)
 	sl->t_s = 0.0f;
 	sl->ticks_f = 0.0f;
 	sl->if_hz = sl->cfg.if_start_hz;
-	sl->elec_vel = SL_TWO_PI * sl->if_hz;
+	sl->elec_vel = SL_TWO_PI * sl->if_hz * sl->if_direction;
 	sl->hold_cnt = 0U;
 }
 
@@ -312,9 +338,11 @@ float sl_track_nfo_phase(float phase, float *elec_vel, float pll_phase,
 	return wrap_pi(predicted + correction);
 }
 
-void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
+void sl_step(sl_t *sl, float dt, sl_nfo_quality_t quality, float nfo_phase,
 	     float nfo_elec_vel)
 {
+	bool nfo_valid = quality == SL_NFO_CONFIRMED;
+
 	if (!sl || !isfinite(dt) || dt <= 0.0f)
 		return;
 
@@ -354,7 +382,7 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 			}
 		}
 
-		sl->elec_vel = SL_TWO_PI * sl->if_hz;
+		sl->elec_vel = SL_TWO_PI * sl->if_hz * sl->if_direction;
 		sl->angle = wrap_2pi(sl->angle + sl->elec_vel * dt);
 
 		if (sl->state == SL_HANDOVER) {
@@ -374,7 +402,8 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 			}
 
 			if (nfo_valid && isfinite(nfo_phase) &&
-			    isfinite(nfo_elec_vel)) {
+			    isfinite(nfo_elec_vel) &&
+			    nfo_elec_vel * sl->if_direction > 0.0f) {
 				/* 必须用有符号差值再平滑:
 				 * nfo_elec_vel 噪声 std≈128 rad/s, 若先取绝对值,
 				 * "平均绝对偏差" 恒为 ~114 rad/s (∝噪声std), 判据
@@ -452,7 +481,9 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 		 * 达到可观测速度，以免未起转时持续给堵转电流。 */
 		if (sl->direct && !sl->acquired) {
 			if (nfo_valid && isfinite(nfo_phase) &&
-			    isfinite(nfo_elec_vel))
+			    isfinite(nfo_elec_vel) &&
+			    fabsf(nfo_elec_vel) >=
+				SL_TWO_PI * NFO_PLL_MIN_ELECTRICAL_HZ)
 				sl->hold_cnt++;
 			else
 				sl->hold_cnt = 0U;
@@ -464,11 +495,19 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 				sl->status = SL_ERR_NO_LOCK;
 				break;
 			}
-			/* 无可信转动时保留最后一个控制角，以免估算漂移驱动 Park 角。 */
-			if (!sl->acquired && !nfo_valid && isfinite(nfo_phase) &&
+			/* 校验中断时，沿最后可信速度预测，再衰减到零。 */
+			if (!sl->acquired && quality == SL_NFO_INVALID &&
+			    isfinite(nfo_phase) &&
 			    isfinite(nfo_elec_vel)) {
-				sl->elec_vel = 0.0f;
-				sl->lost_cnt = 0U;
+				if (sl->lost_cnt < sl->cfg.handover_hold) {
+					uint32_t ticks = sl->cfg.handover_hold;
+					float step = sl->elec_vel * dt;
+
+					ticks -= sl->lost_cnt++;
+					sl->angle = wrap_2pi(sl->angle + step);
+					sl->elec_vel *=
+						(float)(ticks - 1U) / ticks;
+				}
 				if (sl->nfo_ticks < UINT32_MAX)
 					sl->nfo_ticks++;
 				break;
@@ -523,7 +562,8 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 				fabsf(nfo_elec_vel) * dt +
 				SL_PHASE_CORRECTION_STEP);
 			if (sl->direct && !sl->acquired)
-				phase_step_limit = SL_DIRECT_PHASE_STEP;
+				phase_step_limit = fabsf(nfo_elec_vel) * dt +
+					SL_DIRECT_PHASE_STEP;
 			d = wrap_pi(target - prev);
 			if (d > phase_step_limit)
 				d = phase_step_limit;

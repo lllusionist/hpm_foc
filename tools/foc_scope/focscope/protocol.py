@@ -15,6 +15,7 @@ CMD = {
     "calib": 0x27, "anticog": 0x28, "heartbeat": 0x29,
     "set_anticog": 0x2A, "set_ff": 0x2B, "anticog_sweep": 0x2E,
     "sensorless_start": 0x30,
+    "sensorless_start_if": 0x72,
     "dump_cog": 0x2C, "home": 0x2D, "save": 0x3F, "reset": 0x3B,
     "getcfg": 0x3E,
     "get_status": 0x62,

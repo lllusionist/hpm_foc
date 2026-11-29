@@ -135,11 +135,12 @@ void USB_parse_frame(const UsbFrame *frame)
 	/* 无感启动: 内部完成 失能检查 -> 状态机启动 -> NFO 重播种 -> 请求 RUN.
 	 * 失败时 sl_state 保持 0, 上位机可据此判断 (不在这里 printf: 中断上下文). */
 	case USB_CMD_SENSORLESS_START:
+	case USB_CMD_SENSORLESS_START_IF:
 		if (!Config.calib_valid) {
 			Controller.enable_refused_pending = true;
 			break;
 		}
-		(void)foc_sensorless_start();
+		(void)foc_sensorless_start(id == USB_CMD_SENSORLESS_START_IF);
 		break;
 
 	case USB_CMD_SENSORLESS_ABORT:

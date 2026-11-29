@@ -9,18 +9,24 @@ volatile foc_data_t FOC;
 volatile tEncoder encoder;
 
 static float measured_speed;
+static float fast_speed;
 static bool reversal_bridge;
 static bool encoder_bridge;
+static bool if_handover;
+static bool direct_acquiring;
 
 tFSMState foc_get_stage(void) { return RUN; }
 bool foc_sensorless_active(void) { return true; }
 bool foc_sensorless_nfo_active(void) { return true; }
-bool foc_sensorless_nfo_acquiring(void) { return false; }
+bool foc_sensorless_nfo_after_if(void) { return if_handover; }
+bool foc_sensorless_nfo_acquiring(void) { return direct_acquiring; }
+float foc_sensorless_align_current(void) { return 3.0f; }
 bool foc_sensorless_nfo_settling(void) { return false; }
 bool foc_sensorless_override_idq(void) { return false; }
 bool foc_sensorless_reversal_active(void) { return reversal_bridge; }
 bool foc_sensorless_reversal_uses_encoder(void) { return encoder_bridge; }
 float foc_sensorless_speed_rps(void) { return measured_speed; }
+float foc_sensorless_fast_speed_rps(void) { return fast_speed; }
 void CONFIG_apply_motor_profile(int32_t profile) { (void)profile; }
 uint8_t CONFIG_save_to_flash(void) { return 0U; }
 void config_init(void) {}
@@ -46,6 +52,7 @@ static void prepare(float direction)
 	CONTROLLER_reset();
 	CONTROLLER_set_friction_ff(true);
 	measured_speed = 3.0f * direction;
+	fast_speed = NAN;
 	Controller.input_velocity = measured_speed;
 	Controller.vel_setpoint = measured_speed;
 	Controller.vel_integrator = 1.1f * direction;
@@ -53,6 +60,8 @@ static void prepare(float direction)
 	FOC.Iq_set = FOC.Iq;
 	reversal_bridge = false;
 	encoder_bridge = false;
+	if_handover = false;
+	direct_acquiring = false;
 }
 
 static void check_linear_reversal(float direction)
@@ -159,6 +168,126 @@ static void check_nfo_current_control(float direction)
 	assert(Controller.vel_integrator == 0.0f);
 }
 
+static void check_if_nfo_current_ramp(float direction)
+{
+	prepare(direction);
+	if_handover = true;
+	Config.current_ramp_rate = 200.0f;
+	Controller.ctrl_mode = CONTROL_MODE_CURRENT_RAMP;
+	Controller.input_current_buffer = 3.0f * direction;
+	CONTROLLER_sync_callback();
+	CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - 0.002f * direction) < 0.0001f);
+	for (unsigned tick = 1U; tick < 1000U; ++tick)
+		CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - 2.0f * direction) < 0.0001f);
+	for (unsigned tick = 0U; tick < 501U; ++tick)
+		CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - 3.0f * direction) < 0.0001f);
+
+	measured_speed = 39.5f * direction;
+	CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - 0.33f * direction) < 0.0001f);
+	measured_speed = 3.0f * direction;
+	Controller.input_current_buffer = 2.0f * direction;
+	CONTROLLER_sync_callback();
+	CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - 2.96f * direction) < 0.0001f);
+
+	Config.current_ramp_rate = 1.0e6f;
+	Controller.input_current_buffer = -3.0f * direction;
+	CONTROLLER_sync_callback();
+	CONTROLLER_loop();
+	assert(FOC.Iq_set == 0.0f);
+	CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set + 0.002f * direction) < 0.0001f);
+	Config.current_ramp_rate = 5.0f;
+	CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set + 0.003f * direction) < 0.0001f);
+}
+
+static void check_nfo_current_speed_limit(float direction)
+{
+	prepare(direction);
+	Config.current_ramp_rate = 200.0f;
+	Controller.ctrl_mode = CONTROL_MODE_CURRENT_RAMP;
+	Controller.input_current_buffer = 3.0f * direction;
+	CONTROLLER_sync_callback();
+	for (unsigned tick = 0U; tick < 80U; ++tick)
+		CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - 3.0f * direction) < 0.0001f);
+
+	measured_speed = 31.0f * direction;
+	fast_speed = 39.0f * direction;
+	CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - 0.66f * direction) < 0.0001f);
+	fast_speed = 40.0f * direction;
+	CONTROLLER_loop();
+	assert(FOC.Iq_set == 0.0f);
+
+	measured_speed = 39.0f * direction;
+	fast_speed = 31.0f * direction;
+	CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - 0.66f * direction) < 0.0001f);
+	fast_speed = NAN;
+	CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - 0.66f * direction) < 0.0001f);
+}
+
+static void check_unlocked_nfo_speed_start(float direction)
+{
+	float peak = 0.0f;
+	float start_iq;
+
+	prepare(direction);
+	Config.current_limit = 12.6f;
+	Config.current_ramp_rate = 200.0f;
+	measured_speed = 0.0f;
+	Controller.input_velocity = 8.0f * direction;
+	Controller.vel_setpoint = (20.0f / 14.0f) * direction;
+	Controller.vel_integrator = 1.5f * direction;
+	FOC.Iq_set = 0.0f;
+	direct_acquiring = true;
+	CONTROLLER_set_friction_ff(false);
+
+	/* 台架未起转时，旧速度 PI 约 0.67 s 将给定推至 11 A。 */
+	for (unsigned tick = 0U; tick < 3350U; ++tick) {
+		CONTROLLER_loop();
+		peak = fmaxf(peak, fabsf(FOC.Iq_set));
+	}
+	assert(peak <= 3.0001f);
+	assert(fabsf(FOC.Iq_set - 3.0f * direction) < 0.0001f);
+	assert(Controller.vel_setpoint == 0.0f);
+
+	measured_speed = 2.0f * direction;
+	CONTROLLER_loop();
+	start_iq = FOC.Iq_set;
+	direct_acquiring = false;
+	CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - start_iq) < 0.01f);
+	assert(Controller.vel_setpoint * direction > 2.0f);
+	assert(Controller.vel_setpoint * direction < 2.01f);
+
+	/* 起转加速快于速度斜坡时，低于用户目标便不应制动。 */
+	for (unsigned tick = 1U; tick <= 250U; ++tick) {
+		measured_speed = (2.0f + 0.02f * tick) * direction;
+		CONTROLLER_loop();
+		assert(Controller.vel_setpoint * direction >=
+		       measured_speed * direction);
+		float speed_headroom = 8.0f - measured_speed * direction;
+		assert(FOC.Iq_set * direction >= 0.0f);
+		assert(FOC.Iq_set * direction <=
+		       Config.vel_p_gain * speed_headroom + 0.0001f);
+	}
+	measured_speed = 9.0f * direction;
+	CONTROLLER_loop();
+	assert(Controller.vel_setpoint == 8.0f * direction);
+	assert(FOC.Iq_set == 0.0f);
+	Controller.input_velocity = 9.0f * direction;
+	CONTROLLER_loop();
+	assert(Controller.vel_setpoint * direction < 8.01f);
+}
+
 int main(void)
 {
 	check_linear_reversal(1.0f);
@@ -171,5 +300,11 @@ int main(void)
 	assert(iq_with_encoder < iq_with_model - 0.8f);
 	check_nfo_current_control(1.0f);
 	check_nfo_current_control(-1.0f);
+	check_if_nfo_current_ramp(1.0f);
+	check_if_nfo_current_ramp(-1.0f);
+	check_nfo_current_speed_limit(1.0f);
+	check_nfo_current_speed_limit(-1.0f);
+	check_unlocked_nfo_speed_start(1.0f);
+	check_unlocked_nfo_speed_start(-1.0f);
 	return 0;
 }

@@ -105,7 +105,7 @@ static bool vofa_send_config(void)
 	    "CURBW=%.5g,CURKP=%.5g,CURKI=%.5g,UV=%.5g,OV=%.5g,"
 	    "OP=%ld,INV=%ld,PP=%ld,TW=%.5g,PW=%.5g,VRR=%.5g,CRR=%.5g,"
 	    "PFBW=%.5g,CAL=%ld,R=%.5g,L=%.5g,LAM=%.5g,COG=%ld,"
-	    "PROF=%ld,VSRC=%ld,VERR=%.5g,NFOI=1",
+	    "PROF=%ld,VSRC=%ld,VERR=%.5g,NFOI=1,IFHZ=%.9g",
 	    (unsigned)FOC.va_raw, (unsigned)FOC.vb_raw, (unsigned)FOC.vc_raw,
 	    FOC.Va_midpoint, FOC.Vb_midpoint, FOC.Vc_midpoint,
 	    Config.current_limit, Config.protect_i_bus_max,
@@ -119,7 +119,8 @@ static bool vofa_send_config(void)
 	    Config.position_filter_bw, (long)Config.calib_valid,
 	    Config.phase_resistance, Config.phase_inductance,
 	    Config.flux_linkage, (long)Config.cogging_map_valid,
-	    (long)Config.motor_profile, (long)FOC.vsrc_measured, FOC.vsrc_err);
+	    (long)Config.motor_profile, (long)FOC.vsrc_measured, FOC.vsrc_err,
+	    (double)foc_sensorless_if_handover_hz());
 	if (n <= 0 || n >= (int)sizeof(line) - 1)
 		return false;
 	if (foc_read_phase_trip(&trip)) {

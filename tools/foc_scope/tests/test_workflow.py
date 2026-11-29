@@ -101,6 +101,7 @@ class TestNfoMode(unittest.TestCase):
 
     def test_select_enable_and_speed_starts_nfo(self):
         w = self.window
+        self.assertFalse(w.cb_nfo_if.isChecked())
         self.select_and_enable()
         self.submit_speed()
         self.assertEqual(self.tx.call_args_list, [call(CMD["getcfg"], None), call(CMD["get_status"], None)])
@@ -134,6 +135,52 @@ class TestNfoMode(unittest.TestCase):
         self.tx.reset_mock()
         self.submit_speed()
         self.tx.assert_not_called()
+
+    def test_checked_if_starts_in_both_nfo_control_modes(self):
+        w = self.window
+        self.assertTrue(w.cb_nfo_if.isHidden())
+        cases = ((main_window.NFO_MODE, "velocity", -8.0, self.CONFIG),
+                 (main_window.NFO_CURRENT_MODE, "torque", -1.5, self.CURRENT_CONFIG))
+        for mode, key, target, cfg in cases:
+            with self.subTest(mode=mode):
+                w.mode_buttons[mode].click()
+                self.assertFalse(w.cb_nfo_if.isHidden())
+                self.assertTrue(w.cb_nfo_if.isEnabled())
+                self.tx.reset_mock()
+                w.cb_nfo_if.click()
+                self.assertTrue(w.cb_nfo_if.isChecked())
+                self.tx.assert_not_called()
+                w.btn_enable.click()
+                self.assertFalse(w.cb_nfo_if.isEnabled())
+                w._send_target_value(target)
+                self.reply(cfg=cfg + ",IFHZ=80")
+                self.assertEqual(self.tx.call_args_list[-2:], [
+                    call(CMD[key], target), call(CMD["sensorless_start_if"], None),
+                ])
+                self.feedback(2)
+                self.assertEqual(w.lbl_nfo_state.text(), "I/f 强拖")
+                self.feedback(3)
+                self.assertEqual(w.lbl_nfo_state.text(), "等待 NFO 接管")
+                w.btn_disable.click()
+                self.feedback(0)
+                self.assertTrue(w.cb_nfo_if.isEnabled())
+                w.cb_nfo_if.click()
+        self.assertEqual(pack_cmd(CMD["sensorless_start_if"]),
+                         b"\x72\x00\x00\x00\x00")
+
+    def test_if_blocks_old_firmware_and_insufficient_speed_limit(self):
+        w = self.window
+        w.mode_buttons[main_window.NFO_MODE].click()
+        w.cb_nfo_if.click()
+        w.btn_enable.click()
+        for cfg in (self.CONFIG, self.CONFIG.replace("VLIM=40", "VLIM=5") + ",IFHZ=80"):
+            with self.subTest(cfg=cfg):
+                self.tx.reset_mock()
+                w._send_target_value(3.0)
+                self.reply(cfg=cfg)
+                self.assertEqual(self.tx.call_args_list, [
+                    call(CMD["getcfg"], None), call(CMD["get_status"], None),
+                ])
 
     def drag_target(self):
         w = self.window

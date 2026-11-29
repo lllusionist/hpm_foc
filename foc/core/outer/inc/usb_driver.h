@@ -102,6 +102,8 @@
 /* 过流保护阈值 (A)，电流参数统一由 0x3F 保存到 Flash。 */
 #define USB_CMD_SET_IBUS_OC 0x70
 #define USB_CMD_SET_PHASE_OC 0x71
+/* 静态预定位后由 I-f 升频，锁相后切换至 NFO。 */
+#define USB_CMD_SENSORLESS_START_IF 0x72
 
 // 电流阶跃测试: 40kHz 采 Iq 后整包回传 "$STEP,..." + 浮点数据
 #define USB_CMD_STEP_TEST 0x60

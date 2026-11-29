@@ -44,7 +44,7 @@ static void drive_to_handover(sl_t *sl)
 	uint32_t guard = 0;
 
 	while ((sl->state == SL_ALIGN) || (sl->state == SL_IF_RAMP)) {
-		sl_step(sl, DT, false, 0.0f, 0.0f);
+		sl_step(sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 		if (++guard > 400000U)
 			break;
 	}
@@ -58,7 +58,8 @@ static void enter_nfo(sl_t *sl)
 	assert(sl_start(sl));
 	drive_to_handover(sl);
 	for (n = 0; n < sl->cfg.handover_hold + 10U; n++) {
-		sl_step(sl, DT, true, sl->angle + 0.02f, SL_TWO_PI * 80.0f);
+		sl_step(sl, DT, SL_NFO_CONFIRMED, sl->angle + 0.02f,
+			SL_TWO_PI * 80.0f);
 		if (sl->state == SL_NFO)
 			break;
 	}
@@ -136,7 +137,7 @@ static void test_align_holds_angle(void)
 
 	/* 预定位前半段: 角度锁死为 0, 电角速度为 0. */
 	for (n = 0; n < half; n++) {
-		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 		assert(sl.state == SL_ALIGN);
 		assert(near(sl.angle, 0.0f));
 		assert(near(sl.elec_vel, 0.0f));
@@ -144,7 +145,7 @@ static void test_align_holds_angle(void)
 
 	/* 跑完剩余预定位时间后进入 I-f, 起始频率正确. */
 	while ((sl.state == SL_ALIGN) && (guard++ < 40000U))
-		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 	assert(sl.state == SL_IF_RAMP);
 	assert(near(sl.if_hz, sl.cfg.if_start_hz));
 	assert(near(sl.elec_vel, SL_TWO_PI * sl.cfg.if_start_hz));
@@ -162,7 +163,7 @@ static void test_align_time_edges(void)
 	need = (uint32_t)(sl.cfg.align_time_s / DT + 0.5f);
 
 	while ((sl.state == SL_ALIGN) && (steps < 40000U)) {
-		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 		steps++;
 	}
 	assert(sl.state == SL_IF_RAMP);
@@ -180,7 +181,7 @@ static void test_if_ramp_frequency_and_angle(void)
 	assert(sl_start(&sl));
 	/* 先越过预定位 */
 	for (n = 0; n < 20000U; n++) {
-		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 		if (sl.state == SL_IF_RAMP)
 			break;
 	}
@@ -188,7 +189,7 @@ static void test_if_ramp_frequency_and_angle(void)
 
 	elapsed_hz = sl.if_hz;
 	for (n = 0; n < 2000U; n++) {
-		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 		assert(sl.angle >= 0.0f);
 		assert(sl.angle < SL_TWO_PI);
 		assert(sl.if_hz >= elapsed_hz);
@@ -205,7 +206,7 @@ static void test_handover_reaches_nfo(void)
 	sl_t sl = make_default();
 	uint32_t n;
 
-	assert(sl_start(&sl));
+	assert(sl_start_if(&sl, false));
 	drive_to_handover(&sl);
 	assert(sl.state == SL_HANDOVER);
 	assert(sl_override_idq(&sl));
@@ -216,13 +217,50 @@ static void test_handover_reaches_nfo(void)
 		float nfo_phase = sl.angle + 0.05f;
 		float nfo_vel = SL_TWO_PI * sl.cfg.handover_hz;
 
-		sl_step(&sl, DT, true, nfo_phase, nfo_vel);
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, nfo_phase, nfo_vel);
 		if (sl.state == SL_NFO)
 			break;
 	}
 	assert(sl.state == SL_NFO);
 	assert(!sl_override_idq(&sl)); /* NFO 阶段交给速度环 */
 	assert(sl_active(&sl));
+}
+
+static void test_reverse_if_ramp_and_handover(void)
+{
+	sl_t sl = make_default();
+	uint32_t n;
+	float vel;
+	float initial_angle;
+
+	assert(sl_start_if(&sl, true));
+	assert(sl.state == SL_ALIGN);
+	assert(!sl_start_if(&sl, false));
+	for (n = 0; n < 40000U && sl.state == SL_ALIGN; n++)
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
+	assert(sl.state == SL_IF_RAMP);
+	assert(near(sl_iq_cmd(&sl), -sl.cfg.if_current_a));
+	initial_angle = sl.angle;
+	sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
+	assert(sl.elec_vel < 0.0f);
+	assert(near(sl.angle, wrap2pi(initial_angle + sl.elec_vel * DT)));
+
+	drive_to_handover(&sl);
+	assert(sl.state == SL_HANDOVER);
+	assert(near(sl_iq_cmd(&sl), -sl.cfg.handover_current_a));
+	vel = sl.elec_vel;
+	assert(near(vel, -SL_TWO_PI * sl.cfg.handover_hz));
+	/* 反向观测速度即使落在容差内也不能接管。 */
+	sl.cfg.handover_vel_tol = -3.0f * vel;
+	for (n = 0; n < sl.cfg.handover_hold; n++)
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, sl.angle + 0.05f, -vel);
+	assert(sl.state == SL_HANDOVER && sl.hold_cnt == 0U);
+
+	for (n = 0; n < sl.cfg.handover_hold; n++)
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, sl.angle + 0.05f, vel);
+	assert(sl.state == SL_NFO && near(sl.elec_vel, vel));
+	assert(near(sl.id_base,
+		    -sl.cfg.handover_current_a * sinf(sl.blend_off)));
 }
 
 static void test_nfo_tracks_phase_and_velocity(void)
@@ -235,7 +273,7 @@ static void test_nfo_tracks_phase_and_velocity(void)
 	/* 接管后参考系在 id_blend_ticks 内从 I-f 帧平滑过渡到 NFO 帧,
 	 * 过渡结束后应完全跟随 NFO 角与角速度。 */
 	for (n = 0; n < sl.cfg.id_blend_ticks + 10U; n++)
-		sl_step(&sl, DT, true, 1.234f, 500.0f);
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, 1.234f, 500.0f);
 	assert(near(sl.angle, wrap2pi(1.234f)));
 	assert(near(sl.elec_vel, 500.0f));
 }
@@ -253,7 +291,7 @@ static void test_handover_angle_jumps_immediately(void)
 	assert(sl_start(&sl));
 	drive_to_handover(&sl);
 	for (n = 0; n < sl.cfg.handover_hold + 10U; n++) {
-		sl_step(&sl, DT, true, 2.0f, SL_TWO_PI * 80.0f);
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, 2.0f, SL_TWO_PI * 80.0f);
 		if (sl.state == SL_NFO)
 			break;
 	}
@@ -286,7 +324,7 @@ static void test_handover_angle_blend_when_configured(void)
 	assert(sl_start(&sl));
 	drive_to_handover(&sl);
 	for (n = 0; n < cfg.handover_hold + 10U; n++) {
-		sl_step(&sl, DT, true, 2.0f, SL_TWO_PI * 80.0f);
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, 2.0f, SL_TWO_PI * 80.0f);
 		if (sl.state == SL_NFO)
 			break;
 	}
@@ -294,7 +332,7 @@ static void test_handover_angle_blend_when_configured(void)
 
 	/* 过渡期间单拍只能走一点点, 不能跳到 NFO 角 */
 	before = sl.angle;
-	sl_step(&sl, DT, true, 2.0f, SL_TWO_PI * 80.0f);
+	sl_step(&sl, DT, SL_NFO_CONFIRMED, 2.0f, SL_TWO_PI * 80.0f);
 	jump = sl.angle - before;
 	if (jump > PI_F)
 		jump -= SL_TWO_PI;
@@ -318,7 +356,7 @@ static void test_handover_rejects_speed_mismatch(void)
 	/* 角度看起来正常, 但 NFO 转速与 I-f 强制转速差 200 rad/s:
 	 * 说明观测器没锁到转子上, 必须拒绝接管。 */
 	for (n = 0; n < 60000U; n++) {
-		sl_step(&sl, DT, true, sl.angle + 0.02f,
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, sl.angle + 0.02f,
 			SL_TWO_PI * 80.0f + 200.0f);
 		if (sl.state == SL_FAILED)
 			break;
@@ -344,7 +382,8 @@ static void test_handover_rejects_big_error(void)
 	/* 角度偏 1 rad 但转速一致: 按新判据应当允许接管
 	 * (I-f 阶段转子与强制角本就相差约 90°, 不能按角度拒绝)。 */
 	for (n = 0; n < sl.cfg.handover_hold + 10U; n++) {
-		sl_step(&sl, DT, true, sl.angle + 1.0f, SL_TWO_PI * 80.0f);
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, sl.angle + 1.0f,
+			SL_TWO_PI * 80.0f);
 		if (sl.state == SL_NFO)
 			break;
 	}
@@ -366,7 +405,7 @@ static void test_handover_requires_valid(void)
 
 	/* 角差很小但 valid=0, 不应接管. */
 	for (n = 0; n < 60000U; n++) {
-		sl_step(&sl, DT, false, sl.angle, SL_TWO_PI * 80.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, sl.angle, SL_TWO_PI * 80.0f);
 		if (sl.state == SL_FAILED)
 			break;
 	}
@@ -384,25 +423,25 @@ static void test_nfo_loss_debounced(void)
 
 	/* 单拍失效不跳闸, 角度按上一拍电角速度惯性外推 */
 	angle_before = sl.angle;
-	sl_step(&sl, DT, false, NAN, NAN);
+	sl_step(&sl, DT, SL_NFO_INVALID, NAN, NAN);
 	assert(sl.state == SL_NFO);
 	assert(sl.lost_cnt == 1U);
 	assert(!near(sl.angle, angle_before));
 
 	/* 立刻恢复则清零计数 */
-	sl_step(&sl, DT, true, 0.5f, 400.0f);
+	sl_step(&sl, DT, SL_NFO_CONFIRMED, 0.5f, 400.0f);
 	assert(sl.state == SL_NFO);
 	assert(sl.lost_cnt == 0U);
 
 	/* 连续失效达到门限才判失锁 */
 	for (n = 0; n < sl.cfg.nfo_lost_hold; n++)
-		sl_step(&sl, DT, false, NAN, NAN);
+		sl_step(&sl, DT, SL_NFO_INVALID, NAN, NAN);
 	assert(sl.state == SL_ABORTED);
 	assert(sl.status == SL_ERR_NFO_LOST);
 	assert(!sl_active(&sl));
 
 	/* 失效后必须由上层失能并 abort, 状态不可自行恢复 */
-	sl_step(&sl, DT, true, 0.5f, 100.0f);
+	sl_step(&sl, DT, SL_NFO_CONFIRMED, 0.5f, 100.0f);
 	assert(sl.state == SL_ABORTED);
 	sl_abort(&sl);
 	assert(sl.state == SL_IDLE);
@@ -421,7 +460,7 @@ static void test_if_timeout(void)
 	assert(sl_start(&sl));
 
 	for (n = 0; n < 20000U; n++) {
-		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 		if (sl.state == SL_FAILED)
 			break;
 	}
@@ -455,12 +494,12 @@ static void test_id_blend_decays(void)
 	assert(near(sl_id_blend(&sl), 1.0f));
 
 	for (n = 0; n < sl.cfg.id_blend_ticks / 2U; n++)
-		sl_step(&sl, DT, true, 0.5f, SL_TWO_PI * 80.0f);
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, 0.5f, SL_TWO_PI * 80.0f);
 	assert(sl_id_blend(&sl) > 0.4f);
 	assert(sl_id_blend(&sl) < 0.6f);
 
 	for (n = 0; n < sl.cfg.id_blend_ticks; n++)
-		sl_step(&sl, DT, true, 0.5f, SL_TWO_PI * 80.0f);
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, 0.5f, SL_TWO_PI * 80.0f);
 	assert(near(sl_id_blend(&sl), 0.0f));
 	assert(near(sl_id_blend(NULL), 0.0f));
 }
@@ -470,13 +509,13 @@ static void test_dt_guard(void)
 	sl_t sl = make_default();
 
 	assert(sl_start(&sl));
-	sl_step(&sl, 0.0f, false, 0.0f, 0.0f);
+	sl_step(&sl, 0.0f, SL_NFO_INVALID, 0.0f, 0.0f);
 	assert(sl.state == SL_ALIGN);
-	sl_step(&sl, -1.0f, false, 0.0f, 0.0f);
+	sl_step(&sl, -1.0f, SL_NFO_INVALID, 0.0f, 0.0f);
 	assert(sl.state == SL_ALIGN);
-	sl_step(&sl, NAN, false, 0.0f, 0.0f);
+	sl_step(&sl, NAN, SL_NFO_INVALID, 0.0f, 0.0f);
 	assert(sl.state == SL_ALIGN);
-	sl_step(NULL, DT, false, 0.0f, 0.0f); /* 不得崩溃 */
+	sl_step(NULL, DT, SL_NFO_INVALID, 0.0f, 0.0f); /* 不得崩溃 */
 }
 
 static void test_idle_outputs_are_safe(void)
@@ -508,7 +547,7 @@ static void test_handover_records_frame_delta(void)
 
 	for (n = 0; n < sl.cfg.handover_hold + 10U; n++) {
 		if_angle = sl.angle; /* 本拍 sl_step 内还会再前进一拍 */
-		sl_step(&sl, DT, true, nph, SL_TWO_PI * 80.0f);
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, nph, SL_TWO_PI * 80.0f);
 		if (sl.state == SL_NFO)
 			break;
 	}
@@ -543,7 +582,7 @@ static void test_handover_current_tapers(void)
 	while (sl.state != SL_IF_RAMP || sl.if_hz < sl.cfg.handover_hz -
 						  sl.cfg.handover_taper_hz) {
 		assert(sl_iq_cmd(&sl) <= sl.cfg.if_current_a + 1e-4f);
-		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 		if (++n > 400000U)
 			break;
 	}
@@ -553,7 +592,7 @@ static void test_handover_current_tapers(void)
 
 	/* 继续升到接管频率: 电流应已降到 handover_current_a */
 	while (sl.state == SL_IF_RAMP && n++ < 400000U)
-		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 	assert(sl.state == SL_HANDOVER);
 	at_end = sl_iq_cmd(&sl);
 	assert(near(at_end, sl.cfg.handover_current_a));
@@ -572,7 +611,7 @@ static void test_phase_tracks_above_original_step_limit(void)
 	sl.state = SL_NFO;
 	for (unsigned int i = 0; i < 100U; i++) {
 		phase = fmodf(phase + speed * DT, SL_TWO_PI);
-		sl_step(&sl, DT, true, phase, speed);
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, phase, speed);
 	}
 	assert(fabsf(remainderf(phase - sl.angle, SL_TWO_PI)) < 0.01f);
 }
@@ -598,7 +637,8 @@ static void test_locked_nfo_phase_tracks_load_deceleration(void)
 			pll_phase = wrap2pi(pll_phase + pll_speed * DT);
 			tracked_phase = sl_track_nfo_phase(tracked_phase,
 				&tracked_speed, pll_phase, pll_speed, DT);
-			sl_step(&sl, DT, true, tracked_phase, tracked_speed);
+			sl_step(&sl, DT, SL_NFO_CONFIRMED, tracked_phase,
+				tracked_speed);
 			float error = fabsf(remainderf(pll_phase - sl.angle,
 				SL_TWO_PI));
 
@@ -631,18 +671,24 @@ static void test_direct_start_tracks_both_directions(void)
 		cfg.align_time_s = 2.0f * DT;
 		assert(sl_init(&sl, &cfg));
 		assert(sl_start_direct(&sl));
-		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 		assert(sl.state == SL_ALIGN);
 		phase = sl.angle;
-		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 		assert(sl.state == SL_NFO);
-		assert(sl_id_ref(&sl) == cfg.align_current_a);
+		assert(sl_id_ref(&sl, 0.0f, 3.0f) == cfg.align_current_a);
+		assert(near(sl_id_ref(&sl, direction * 2.4f, 3.0f), 0.6f));
+		assert(sl_id_ref(&sl, direction * 3.0f, 3.0f) == 0.0f);
+		assert(near(sl_id_ref(&sl, direction, direction * 2.0f), 1.5f));
+		assert(sl_id_ref(&sl, direction * 2.0f, direction * 2.0f) ==
+		       0.0f);
+		assert(near(sl_id_ref(&sl, direction * 2.0f, 6.0f), 1.0f));
 		for (int i = 0; i < 100; ++i)
-			sl_step(&sl, DT, false, phase + 1.0f, 0.0f);
+			sl_step(&sl, DT, SL_NFO_INVALID, phase + 1.0f, 0.0f);
 		assert(!sl.acquired && sl.angle == phase);
 		for (uint32_t i = 0; i < cfg.handover_hold; ++i) {
 			phase += speed * DT;
-			sl_step(&sl, DT, true, phase, speed);
+			sl_step(&sl, DT, SL_NFO_CONFIRMED, phase, speed);
 		}
 		assert(sl.acquired && sl.elec_vel == speed);
 		assert(fabsf(remainderf(sl.angle - phase, SL_TWO_PI)) < 0.01f);
@@ -658,22 +704,119 @@ static void test_direct_start_times_out_without_lock(void)
 	cfg.align_time_s = DT;
 	assert(sl_init(&sl, &cfg));
 	assert(sl_start_direct(&sl));
-	sl_step(&sl, DT, false, 0.0f, 0.0f);
+	sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 	for (uint32_t i = 0; i < (uint32_t)(2.0f / DT); ++i)
-		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 	assert(sl.state == SL_FAILED && sl.status == SL_ERR_NO_LOCK);
+}
+
+static void test_direct_start_tracks_speed_before_lock(void)
+{
+	for (int direction = -1; direction <= 1; direction += 2) {
+		sl_t sl = make_default();
+		const float speed = direction * 240.0f;
+		float phase;
+
+		sl.cfg.align_time_s = DT;
+		assert(sl_start_direct(&sl));
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
+		phase = sl.angle;
+		for (uint32_t tick = 1U; tick < sl.cfg.handover_hold; ++tick) {
+			phase += speed * DT;
+			sl_step(&sl, DT, SL_NFO_CONFIRMED, phase, speed);
+		}
+		assert(!sl.acquired);
+		assert(fabsf(remainderf(sl.angle - phase, SL_TWO_PI)) < 0.01f);
+	}
+}
+
+static void test_direct_start_tracks_motion_below_lock_speed(void)
+{
+	for (int direction = -1; direction <= 1; direction += 2) {
+		sl_t sl = make_default();
+		const float lock_speed = SL_TWO_PI * NFO_PLL_MIN_ELECTRICAL_HZ;
+		const float slow_speed = (float)direction * 0.45f * lock_speed;
+		const float run_speed = (float)direction * 1.2f * lock_speed;
+		float phase;
+		float seed;
+		uint32_t tick;
+
+		sl.cfg.align_time_s = DT;
+		assert(sl_start_direct(&sl));
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
+		assert(sl.state == SL_NFO);
+		seed = phase = sl.angle;
+		for (tick = 0U; tick < 2U * sl.cfg.handover_hold; tick++) {
+			phase += slow_speed * DT;
+			sl_step(&sl, DT, SL_NFO_CONFIRMED, phase, slow_speed);
+		}
+		assert(!sl.acquired && sl.hold_cnt == 0U);
+		assert(fabsf(remainderf(sl.angle - seed, SL_TWO_PI)) > 0.1f);
+
+		for (tick = 0U; tick < sl.cfg.handover_hold; tick++) {
+			phase += run_speed * DT;
+			sl_step(&sl, DT, SL_NFO_CONFIRMED, phase, run_speed);
+		}
+		assert(sl.acquired && sl.state == SL_NFO);
+	}
+}
+
+static void test_direct_start_predicts_through_motion_dropout(void)
+{
+	for (int direction = -1; direction <= 1; direction += 2) {
+		sl_t sl = make_default();
+		const float speed = direction * 240.0f;
+		const float dt = DT;
+		float phase;
+
+		sl.cfg.align_time_s = dt;
+		assert(sl_start_direct(&sl));
+		sl_step(&sl, dt, SL_NFO_INVALID, 0.0f, 0.0f);
+		phase = sl.angle + speed * dt;
+		sl_step(&sl, dt, SL_NFO_CONFIRMED, phase, speed);
+		for (uint32_t tick = 0; tick < sl.cfg.handover_hold; ++tick)
+			sl_step(&sl, dt, SL_NFO_INVALID, phase - 2.0f, -speed);
+		float displacement = remainderf(sl.angle - phase, SL_TWO_PI);
+		float predicted = speed * dt * (sl.cfg.handover_hold + 1U) *
+			0.5f;
+
+		assert(fabsf(displacement - predicted) < 0.01f);
+		assert(!sl.acquired && sl.hold_cnt == 0);
+		assert(sl.elec_vel == 0.0f);
+		phase = sl.angle;
+		sl_step(&sl, dt, SL_NFO_INVALID, phase - 2.0f, -speed);
+		assert(sl.angle == phase);
+	}
+}
+
+static void test_direct_start_tracks_without_counting_toward_lock(void)
+{
+	sl_t sl = make_default();
+	const float speed = 240.0f;
+	float phase;
+
+	sl.cfg.align_time_s = DT;
+	assert(sl_start_direct(&sl));
+	sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
+	phase = sl.angle;
+	for (uint32_t tick = 0; tick < sl.cfg.handover_hold; ++tick) {
+		phase += speed * DT;
+		sl_step(&sl, DT, SL_NFO_TRACKABLE, phase, speed);
+	}
+	assert(fabsf(remainderf(sl.angle - phase, SL_TWO_PI)) < 0.01f);
+	assert(!sl.acquired && sl.hold_cnt == 0);
 }
 
 /* An ideal current loop drives a 14-pole-pair SPMSM. Terminal voltage comes
  * from Lee (1) over each sample interval, with a DC reconstruction error. */
-static void test_direct_start_motion_model(float target_iq, bool blocked)
+static void test_direct_start_motion_model(float target_iq, bool blocked,
+					   double align_error, double load)
 {
 	const double resistance = 0.023081;
 	const double inductance = 5.3011e-6;
 	const double flux = 0.00069039;
 	const double pole_pairs = 14.0;
 	const double inertia = 2.0e-5;
-	const double load = fabsf(target_iq) > 2.0f ? 0.030 : 0.008;
 	const double sign = copysign(1.0, target_iq);
 	const double voltage_bias_a = -0.022;
 	const double voltage_bias_b = sign * 0.070;
@@ -684,16 +827,17 @@ static void test_direct_start_motion_model(float target_iq, bool blocked)
 	double previous_ia, previous_ib;
 	unsigned int closed_ticks = 0U;
 	bool pll_crossed_min_speed = false;
+	bool tracked_below_lock_speed = false;
 	sl_t sl = make_default();
 	nfo_t observer;
 	nfo_motion_t motion = { 0 };
 
 	sl.cfg.align_time_s = DT;
 	assert(sl_start_direct(&sl));
-	sl_step(&sl, DT, false, 0.0f, 0.0f);
+	sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 	assert(sl.state == SL_NFO);
 	seed = sl.angle;
-	rotor_phase = seed;
+	rotor_phase = seed + align_error * sign;
 	previous_ia = sl.cfg.align_current_a * cos(seed);
 	previous_ib = sl.cfg.align_current_a * sin(seed);
 	assert(nfo_init(&observer, resistance, inductance, flux, DT, 3500.0f,
@@ -704,11 +848,13 @@ static void test_direct_start_motion_model(float target_iq, bool blocked)
 		0.0f, 0.0f, previous_ia, previous_ib);
 
 	for (unsigned int i = 0; i < 32000U && sl.state == SL_NFO; ++i) {
-		double id = sl_id_ref(&sl);
+		double id;
 		double ia, ib, torque, next_phase, va, vb;
-		bool lockable;
+		bool flux_usable;
+		bool phase_usable;
 
 		iq = sign * fmin(fabs(target_iq), fabs(iq) + 200.0 * DT);
+		id = sl_id_ref(&sl, (float)iq, target_iq);
 		ia = id * cos(sl.angle) - iq * sin(sl.angle);
 		ib = id * sin(sl.angle) + iq * cos(sl.angle);
 		torque = 1.5 * pole_pairs * flux *
@@ -734,16 +880,23 @@ static void test_direct_start_motion_model(float target_iq, bool blocked)
 		assert(nfo_step(&observer, va - dc_a, vb - dc_b, ia, ib));
 		nfo_motion_step(&motion, &observer, sl.cfg.handover_hold / 2U,
 			va, vb, ia, ib);
-		lockable = fabsf(observer.phase_vel) >= min_speed &&
-			observer.flux_magnitude >= 0.5 * flux &&
-			observer.flux_magnitude <= 1.8 * flux;
+		flux_usable = observer.flux_magnitude >= 0.5 * flux &&
+			      observer.flux_magnitude <= 1.8 * flux;
+		phase_usable = flux_usable &&
+			       fabsf(observer.phase_vel) >= min_speed;
 		if (!sl.acquired) {
-			pll_crossed_min_speed |= lockable &&
+			pll_crossed_min_speed |= phase_usable &&
 				sign * observer.phase_vel > 0.0;
-			lockable = lockable && motion.confirmed &&
+			phase_usable = flux_usable && motion.confirmed &&
 				sign * observer.phase_vel > 0.0;
 		}
-		sl_step(&sl, DT, lockable, observer.phase, observer.phase_vel);
+		sl_nfo_quality_t quality = phase_usable ? SL_NFO_CONFIRMED :
+			SL_NFO_INVALID;
+		sl_step(&sl, DT, quality, observer.phase,
+			observer.phase_vel);
+		if (!sl.acquired && phase_usable &&
+		    fabsf(observer.phase_vel) < min_speed && sl.angle != seed)
+			tracked_below_lock_speed = true;
 		rotor_phase = next_phase;
 		previous_ia = ia;
 		previous_ib = ib;
@@ -759,6 +912,8 @@ static void test_direct_start_motion_model(float target_iq, bool blocked)
 	} else {
 		assert(sl.acquired && sl.state == SL_NFO && sl.status == SL_OK);
 		assert(sign * rotor_speed >= min_speed);
+		if (align_error != 0.0)
+			assert(tracked_below_lock_speed);
 	}
 }
 
@@ -766,12 +921,21 @@ int main(void)
 {
 	test_direct_start_tracks_both_directions();
 	test_direct_start_times_out_without_lock();
-	test_direct_start_motion_model(6.0f, true);
-	test_direct_start_motion_model(-6.0f, true);
-	test_direct_start_motion_model(1.6f, false);
-	test_direct_start_motion_model(-1.6f, false);
-	test_direct_start_motion_model(6.0f, false);
-	test_direct_start_motion_model(-6.0f, false);
+	test_direct_start_tracks_speed_before_lock();
+	test_direct_start_tracks_motion_below_lock_speed();
+	test_direct_start_predicts_through_motion_dropout();
+	test_direct_start_tracks_without_counting_toward_lock();
+	test_direct_start_motion_model(6.0f, true, 0.0, 0.030);
+	test_direct_start_motion_model(-6.0f, true, 0.0, 0.030);
+	test_direct_start_motion_model(1.6f, false, 0.0, 0.008);
+	test_direct_start_motion_model(-1.6f, false, 0.0, 0.008);
+	test_direct_start_motion_model(6.0f, false, 0.0, 0.030);
+	test_direct_start_motion_model(-6.0f, false, 0.0, 0.030);
+	/* 复现台架 3 A 起转、预定位后约 0.64 rad 的电角误差。 */
+	test_direct_start_motion_model(3.0f, false, 0.644, 0.014);
+	test_direct_start_motion_model(-3.0f, false, 0.644, 0.014);
+	test_direct_start_motion_model(3.0f, true, 0.644, 0.014);
+	test_direct_start_motion_model(-3.0f, true, 0.644, 0.014);
 	test_phase_tracks_above_original_step_limit();
 	test_locked_nfo_phase_tracks_load_deceleration();
 	test_locked_nfo_phase_rejects_single_sample_spike();
@@ -781,6 +945,7 @@ int main(void)
 	test_align_time_edges();
 	test_if_ramp_frequency_and_angle();
 	test_handover_reaches_nfo();
+	test_reverse_if_ramp_and_handover();
 	test_nfo_tracks_phase_and_velocity();
 	test_default_uses_angle_blend();
 	test_handover_angle_jumps_immediately();
