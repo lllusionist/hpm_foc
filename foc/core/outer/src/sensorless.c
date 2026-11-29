@@ -53,11 +53,9 @@ void sl_default_config(sl_cfg_t *cfg)
 	cfg->align_current_a = 3.0f;
 	cfg->align_time_s = 0.80f;
 	cfg->if_current_a = 5.0f;
-	/* 进入接管窗口后降到 1.5 A: 转子已在转, 只需克服 ~0.7 A 的运行阻力,
-	 * 仍留 2 倍余量。这样接管瞬间的 d 轴电流基数从 5 A 降到 1.5 A,
-	 * Id 衰减幅度与过流风险同比例下降。 */
 	cfg->handover_current_a = 1.5f;
-	cfg->handover_taper_hz = 20.0f; /* 从 60Hz 开始降流, 80Hz 接管时已降到 1.5A */
+	/* 对拖实测在固定降流段先停转，I-f 默认保留电流至锁相。 */
+	cfg->handover_taper_hz = 0.0f;
 	cfg->if_start_hz = 2.0f;
 	cfg->if_ramp_hz_per_s = 8.0f;
 	cfg->handover_hz = SL_IF_HANDOVER_DEFAULT_HZ;
@@ -93,7 +91,7 @@ bool sl_init(sl_t *sl, const sl_cfg_t *cfg)
 	    cfg->handover_current_a <= 0.0f ||
 	    cfg->handover_current_a > cfg->if_current_a ||
 	    !isfinite(cfg->handover_taper_hz) ||
-	    (cfg->handover_taper_hz <= 0.0f) ||
+	    (cfg->handover_taper_hz < 0.0f) ||
 	    (cfg->handover_hz - cfg->handover_taper_hz <= cfg->if_start_hz) ||
 	    !isfinite(cfg->if_start_hz) || cfg->if_start_hz <= 0.0f ||
 	    !isfinite(cfg->if_ramp_hz_per_s) || cfg->if_ramp_hz_per_s <= 0.0f ||
@@ -121,6 +119,7 @@ bool sl_init(sl_t *sl, const sl_cfg_t *cfg)
 	sl->nfo_ticks = 0U;
 	sl->direct = false;
 	sl->if_direction = 1.0f;
+	sl->if_angle = 0.0f;
 	sl->acquired = false;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
@@ -144,6 +143,7 @@ bool sl_start(sl_t *sl)
 	sl->nfo_ticks = 0U;
 	sl->direct = false;
 	sl->if_direction = 1.0f;
+	sl->if_angle = 0.0f;
 	sl->acquired = false;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
@@ -187,6 +187,7 @@ void sl_abort(sl_t *sl)
 	sl->nfo_ticks = 0U;
 	sl->direct = false;
 	sl->if_direction = 1.0f;
+	sl->if_angle = 0.0f;
 	sl->acquired = false;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
@@ -215,9 +216,14 @@ bool sl_override_idq(const sl_t *sl)
 	       sl->state == SL_HANDOVER;
 }
 
-/* 当前 I-f 电流给定: 升频段用 if_current_a; 在 off handover_hz 之前
- * handover_taper_hz 处开始线性降到 handover_current_a, 以减小接管瞬间
- * 的 d 轴电流基数 (d 轴基数 = 当前 I-f 电流 x sin(帧差))。 */
+float sl_if_hold_iq(const sl_t *sl)
+{
+	float current = sl->cfg.handover_taper_hz > 0.0f ?
+		sl->cfg.handover_current_a : sl->cfg.if_current_a;
+
+	return sl->if_direction * current;
+}
+
 static float sl_if_current_now(const sl_t *sl)
 {
 	float start_hz;
@@ -225,9 +231,11 @@ static float sl_if_current_now(const sl_t *sl)
 	float current;
 
 	if (sl->state == SL_HANDOVER)
-		return sl->if_direction * sl->cfg.handover_current_a;
+		return sl_if_hold_iq(sl);
 	if (sl->state != SL_IF_RAMP)
 		return 0.0f;
+	if (sl->cfg.handover_taper_hz == 0.0f)
+		return sl_if_hold_iq(sl);
 
 	start_hz = sl->cfg.handover_hz - sl->cfg.handover_taper_hz;
 	if (sl->if_hz <= start_hz)
@@ -297,7 +305,10 @@ float sl_id_blend(const sl_t *sl)
 		return 0.0f;
 	if (sl->state != SL_NFO)
 		return 1.0f;
-	blend = 1.0f - (float)sl->nfo_ticks / (float)sl->cfg.id_blend_ticks;
+	uint32_t delay = sl->direct ? 0U : sl->cfg.angle_blend_ticks;
+	uint32_t ticks = sl->nfo_ticks > delay ? sl->nfo_ticks - delay : 0U;
+
+	blend = 1.0f - (float)ticks / (float)sl->cfg.id_blend_ticks;
 	return (blend > 0.0f) ? blend : 0.0f;
 }
 
@@ -387,10 +398,6 @@ void sl_step(sl_t *sl, float dt, sl_nfo_quality_t quality, float nfo_phase,
 
 		if (sl->state == SL_HANDOVER) {
 			bool locked = false;
-			/* 先记下本拍的 I-f 电流 (降流后的实际值), 接管瞬间
-			 * 计算 d 轴基数要用; 一旦 state 改成 SL_NFO 就取不到了 */
-			const float if_iq_now = sl_if_current_now(sl);
-
 
 			if (isfinite(nfo_phase)) {
 				/* 仅作遥测: 该角度差包含 I-f 的 q 轴电流偏置,
@@ -435,11 +442,13 @@ void sl_step(sl_t *sl, float dt, sl_nfo_quality_t quality, float nfo_phase,
 					 * 参考系跳变无补偿 → 电压矢量跳变 → 过流。
 					 * (2026-11-25 复查发现, 之前台架持续过流的主因) */
 					sl->blend_off = wrap_pi(nfo_phase - sl->angle);
+					sl->if_angle = sl->angle;
 					/* 物理电流此刻位于 I-f 帧 q 轴 (强制角+90°), 换到
 					 * NFO 帧后落在 (90°-Δ) 处, 即 d 轴分量
 					 * = I·sin(Δ), q 轴分量 = I·cos(Δ)。所以 Id 的起始
 					 * 基数应取 I·sin(Δ) 而不是 I 本身。 */
-					sl->id_base = if_iq_now * sinf(sl->blend_off);
+					sl->id_base = sl_if_hold_iq(sl) *
+						sinf(sl->blend_off);
 					/* angle_blend_ticks=0: 立即跳到 NFO 帧,
 					 * 由调用者在同一拍把 PI 积分按 -Δ 旋转,
 					 * 使物理电压矢量连续。
@@ -477,6 +486,9 @@ void sl_step(sl_t *sl, float dt, sl_nfo_quality_t quality, float nfo_phase,
 
 	case SL_NFO:
 		sl->t_s += dt;
+		if (!sl->direct && sl->nfo_ticks < sl->cfg.angle_blend_ticks)
+			sl->if_angle = wrap_2pi(sl->if_angle +
+				SL_TWO_PI * sl->if_hz * sl->if_direction * dt);
 		/* 零速时先按预定位播种的角度闭环。须在限时内按目标方向
 		 * 达到可观测速度，以免未起转时持续给堵转电流。 */
 		if (sl->direct && !sl->acquired) {

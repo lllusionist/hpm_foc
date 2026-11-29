@@ -101,37 +101,10 @@ static volatile uint8_t g_nfo_reversal_source;
 #define NFO_REVERSAL_TIMEOUT_MARGIN_S 0.50f
 #define NFO_REVERSAL_ENCODER_MAX_AGE_TICKS (40U)
 
-/* 接管后"电流开环"段。
- *
- * 为什么需要: 2026-11-25 用 20kHz 录波确认, 接管后真正的敌人是速度环在
- * 13Hz 上的自持振荡 (nvel/iα 的 FFT 都在 13Hz 出峰, 而电频率 101Hz、
- * 观测器 PLL 45Hz、径向环 1Hz 都对不上)。它把转子摆到 ±28%, 观测器在
- * 剧烈变速下磁链崩到 2.3mWb 然后失锁。
- *
- * 做法: 接管后先不闭速度环 —— 用接续值 I·cos(Δ) 固定 Iq 跑一段, 让观测器
- * 在**工况稳定**的前提下收敛; 之后再把速度环切入, 且切入瞬间把
- * vel_setpoint 对齐实测、把积分器接续到当前 Iq, 不做任何阶跃。
- * 这样"速度环↔观测器"这条耦合被推迟到观测器已经稳住之后才闭合。
- *
- * 默认 **0（关闭）**。实测 100ms 开环并不解决问题, 反而更差, 见下面
- * g_sl_openloop_iq_set 的注释; 代码保留是为了将来换个思路再试 (比如
- * 开环段改成"转速微调闭环"), 0x6E 可以随时打开。 */
+/* 0x6E/0x6F 保留固定电流的调试通道，默认在角度交接完成后立即交权。 */
 static uint32_t g_sl_openloop_ticks = 0U;
-static float g_sl_openloop_iq; /* 开环段实际使用的 Iq */
-static bool g_sl_closed;       /* 速度环是否已切入 */
-
-/* 开环段给的 Iq 基准值 (A)。
- *
- * 一开始用 I·cos(blend_off) 算, 结果**转子直接掉停** —— 录波实测失锁前
- * 75ms 电压塌到 0.05~0.43V、NFO 速度从 978 掉到 −475 (反转)。原因是
- * blend_off 实测接近 −86°, cos 只有 0.07, 1.5A×0.07 ≈ 0.1A, 转矩
- * 0.0018N·m 远小于负载 ~0.011N·m, 开环段等于没有转矩。
- * 但反过来直接给 handover_current_a (1.5A) 又过剩 (净转矩 0.015N·m,
- * 100ms 能把转速从 7 推到 19rps)。
- *
- * 所以开环段需要一个**接近负载需求**的固定值, 默认 0.6A
- * (0.6A×0.01756 = 0.0105N·m ≈ 负载), 用 0x6F 在线扫。 */
 static float g_sl_openloop_iq_set = 0.6f;
+static volatile bool g_sl_closed;
 
 static void foc_sl_ensure_init(void)
 {
@@ -211,6 +184,7 @@ bool foc_sensorless_start(bool use_if)
 	FOC.current_ctrl_integral_q = 0.0f;
 	Controller.vel_integrator = 0.0f;
 	Controller.cur_setpoint = 0.0f;
+	g_sl_closed = false;
 	g_nfo_speed_filt = 0.0f;
 	g_nfo_target_direction = 0.0f;
 	g_nfo_reversal_active = false;
@@ -282,7 +256,8 @@ bool foc_sensorless_active(void)
 
 bool foc_sensorless_override_idq(void)
 {
-	return g_sl_ready && sl_override_idq(&g_sl);
+	return g_sl_ready && (sl_override_idq(&g_sl) ||
+		(foc_sensorless_nfo_after_if() && !g_sl_closed));
 }
 
 bool foc_sensorless_nfo_active(void)
@@ -313,15 +288,6 @@ bool foc_sensorless_reversal_active(void)
 bool foc_sensorless_reversal_uses_encoder(void)
 {
 	return g_nfo_reversal_source == 1U;
-}
-
-float foc_sensorless_iq_hold(void)
-{
-	/* 接管窗口已经把电流降到 handover_current_a (1.5A), 正好够空载
-	 * 维持转速, 又能让重建电压有明显差模。 */
-	if (!g_sl_ready)
-		return 0.0f;
-	return g_sl.if_direction * g_sl.cfg.handover_current_a;
 }
 
 bool foc_sensorless_nfo_settling(void)
@@ -1621,6 +1587,39 @@ static void foc_sensorless_current(float id, float iq, float phase,
 	foc_current(id, iq, phase, elec_vel);
 }
 
+static void foc_if_handover_current(float *id, float *iq)
+{
+	uint32_t ticks = g_sl.nfo_ticks;
+	uint32_t blend = g_sl.cfg.angle_blend_ticks;
+	float limit = Config.current_limit;
+
+	if (ticks <= blend) {
+		float hold = CLAMP(sl_if_hold_iq(&g_sl), -limit, limit);
+		float phase_delta = g_sl.angle - g_sl.if_angle;
+
+		/* 角度切换时保持定子坐标系中的电流矢量连续。 */
+		park_transform(0.0f, hold, phase_delta, id, iq);
+		g_sl.id_base = *id;
+	} else {
+		float target = g_sl.if_direction * g_sl_openloop_iq_set;
+		float step = fabsf(Config.current_ramp_rate) *
+			CURRENT_MEASURE_PERIOD;
+
+		*id = sl_id_ref(&g_sl, *iq, target);
+		if (ticks < g_sl_openloop_ticks)
+			*iq += CLAMP(target - *iq, -step, step);
+	}
+
+	FOC.Iq_set = *iq;
+	if (ticks >= blend && ticks >= g_sl_openloop_ticks) {
+		/* 速度/电流任务从已施加的转矩开始，避免接管电流阶跃。 */
+		Controller.vel_setpoint = foc_sensorless_speed_rps();
+		Controller.vel_integrator = *iq;
+		Controller.cur_setpoint = *iq;
+		g_sl_closed = true;
+	}
+}
+
 /*==================== ADC 采样峰峰值诊断 ====================*/
 /* 在 20 kHz 的 ISR 里按 200 ms 窗口统计原始码值的 min/max, 折算成安培.
  * 必须在这里统计: 遥测只有 200 Hz, 用遥测波形量 20 kHz 的采样噪声会
@@ -1936,65 +1935,22 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 			/* 接管瞬间自动开始 20kHz 录波: 之后 75ms 的逐拍数据
 			 * 直接落到环形缓冲, 由 0x6D 上传。手掐时机抓不到这里。 */
 			foc_trace_arm();
-			float handover_iq = foc_sensorless_iq_hold();
-			/* 参考系切换不能一步跳变。
-			 * 本电机 L=2.64µH, 单个 PWM 周期 (50µs) 上 0.6V 的电压矢量
-			 * 错位就能拉出 >10A: 实测接管瞬间 Ia/Ib/Ic = -6/+12/-6 A,
-			 * 直接撞 12A 硬限幅。
-			 * angle_blend_ticks > 0 时, 状态机让参考系在若干拍内平滑
-			 * 旋转到 NFO 帧, 电流环 (300Hz) 完全跟得上, 不需要旋转 PI
-			 * 积分; 单拍角度增量小, 电压矢量不会跳。
-			 * angle_blend_ticks == 0 时才用"跳帧 + 旋转 PI 积分"的经典
-			 * 无扰切换 (此处保留以备对照/复现)。 */
+			/* 立即换帧时保留积分电压的定子矢量。 */
 			if (g_sl.cfg.angle_blend_ticks == 0U) {
-				float d = g_sl.blend_off;
-				float cd = cosf(d);
-				float sd = sinf(d);
-				float id0 = FOC.current_ctrl_integral_d;
-				float iq0 = FOC.current_ctrl_integral_q;
+				float id = FOC.current_ctrl_integral_d;
+				float iq = FOC.current_ctrl_integral_q;
+				float cd = cos_f32(g_sl.blend_off);
+				float sd = sin_f32(g_sl.blend_off);
 
-				FOC.current_ctrl_integral_d = id0 * cd + iq0 * sd;
+				FOC.current_ctrl_integral_d = id * cd + iq * sd;
 				FOC.current_ctrl_integral_q =
-				    -id0 * sd + iq0 * cd;
-				handover_iq *= cd;
+					-id * sd + iq * cd;
 			}
 
-			/* ADC 先于速度任务进入 NFO。角度混合首拍仍处于 I-f 帧，
-			 * 接续该帧的 Iq 给定，直到速度任务发布新给定。 */
-			FOC.Iq_set = CLAMP(handover_iq, -Config.current_limit,
-					   Config.current_limit);
-
-			/* 开环段 Iq: 用可控的固定值, 不用 I·cos(blend_off)。
-			 * 后者在 blend_off≈−86° 时只剩 0.1A, 转矩撑不住转子
-			 * (实测开环 100ms 内掉到反转)。 */
-			g_sl_openloop_iq = g_sl.if_direction *
-				g_sl_openloop_iq_set;
-			Controller.vel_integrator = g_sl_openloop_iq;
-			Controller.cur_setpoint = 0.0f;
 			g_sl_closed = false;
-			/* 速度反馈滤波器用 I-f 频率初始化。
-			 *
-			 * 试过改成"用实测转速 (FOC.nfo_phase_vel) 初始化, 并把
-			 * vel_setpoint 也对齐实测", 理论上能消掉阶跃误差, 但实测
-			 * 更差 (NFO 只撑 6 帧, 原值 29 帧): I-f 末段 1A 对空载过剩,
-			 * 转子已超速到 7.2rps; 把目标也抬到 7.2 之后速度环"满意"
-			 * 了不再制动, 转子反而借过剩转矩继续往 9rps 冲, 观测器在
-			 * 剧烈变速下更快失锁。用 5.71(80Hz) 当目标, 速度环会适度
-			 * 反向出力, 恰好压住超速。所以这里保持原值 —— 这是个
-			 * "错得刚好有用"的取舍, 不是笔误。
-			 * 注意: 开环段会把它重新拖到实测值, 闭环切入时 vel_setpoint
-			 * 才对齐实测; 那一步是在观测器已经稳定 100ms 之后做的,
-			 * 与上面"接管瞬间就对齐"的失败尝试不是一回事。 */
 			g_nfo_speed_filt = M_2PI * g_sl.if_hz *
 				g_sl.if_direction;
 			g_nfo_hold_ticks = 0U;
-
-			/* 注意: 不要在这里"重置"电流环积分。
-			 * OC 快照里积分 -0.78V 是电流反向的**结果**而非原因;
-			 * blend 模式下控制角本来就每拍渐变, 积分通过每拍 Park
-			 * 变换自动适应新坐标系。一次性重置成 NFO 帧的值会让
-			 * 接管瞬间电压矢量跳变 —— 实测反而在 HANDOVER 就过流
-			 * (2026-11-25 14:51, 3 帧即 fault=33)。 */
 		}
 
 		if (g_sl.state == SL_NFO) {
@@ -2062,46 +2018,18 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 					       sl_iq_cmd(&g_sl), sl_phase,
 					       g_sl.elec_vel);
 		} else {
-			/* Iq 给定: 前 g_sl_openloop_ticks 拍走**电流开环**,
-			 * 之后才让速度环接手。见 g_sl_openloop_ticks 的说明。 */
-			float iq_sl;
-
-			if (!g_sl.direct && g_sl.nfo_ticks < g_sl_openloop_ticks) {
-				iq_sl = g_sl_openloop_iq;
-			} else {
-				if (!g_sl_closed) {
-					/* 闭环切入: 一次性把目标对齐实测转速,
-					 * 并把积分器接续到开环段实际的 Iq ——
-					 * 这样切入那一拍 iq_set 连续, 不会有
-					 * kp·(目标−实测) 的阶跃。 */
-					g_sl_closed = true;
-					if (Config.pole_pairs > 0)
-						Controller.vel_setpoint =
-						    g_nfo_speed_filt /
-						    (M_2PI *
-						     (float)Config.pole_pairs);
-					Controller.vel_integrator =
-					    g_sl_openloop_iq;
-					Controller.cur_setpoint = 0.0f;
-				}
-				iq_sl = CLAMP(FOC.Iq_set,
-					      -Config.current_limit,
-					      Config.current_limit);
-			}
-			/* 无扰切换: 接管瞬间物理电流几乎全在 d 轴, 若直接把
-			 * Id 给定置 0, 0.2V 的电压缺口在 2.6µH 上几拍就拉起
-			 * >12A (实测过流跳闸)。让 Id 从 I-f 电流的 d 轴分量
-			 * (= I·sin(帧差)) 平滑衰减到 0。
-			 * 参考系平滑旋转时不需要这个补偿: 电流给定一直在旋转
-			 * 坐标系里, 物理电流会跟着参考系转过去。 */
-			/* 直启还需在 Iq 上升时尽早释放预定位电流。 */
+			float limit = Config.current_limit;
+			float iq_sl = CLAMP(FOC.Iq_set, -limit, limit);
 			float iq_target = Controller.ctrl_mode ==
 				CONTROL_MODE_CURRENT_RAMP ?
 				Controller.input_current :
 				g_sl.cfg.align_current_a;
-			float id_sl = (g_sl.direct ||
-				g_sl.cfg.angle_blend_ticks == 0U) ?
-				sl_id_ref(&g_sl, iq_sl, iq_target) : 0.0f;
+			float id_sl;
+
+			if (!g_sl.direct && !g_sl_closed)
+				foc_if_handover_current(&id_sl, &iq_sl);
+			else
+				id_sl = sl_id_ref(&g_sl, iq_sl, iq_target);
 			/* 电压前馈必须用滤波后的速度, 不能用 nfo_phase_vel:
 			 * NFO 的 PLL 速度噪声极大 (80Hz 恒速实测 std≈128 rad/s,
 			 * 尖峰到 ±1500)。前馈项 v_q += ω·λ 在 ω 尖峰时凭空多出

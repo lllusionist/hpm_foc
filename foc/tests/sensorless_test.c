@@ -99,7 +99,7 @@ static void test_param_validation(void)
 	REJECT(bad.handover_current_a = 0.0f);
 	REJECT(bad.handover_current_a = -1.0f);
 	REJECT(bad.handover_current_a = bad.if_current_a * 1.5f);
-	REJECT(bad.handover_taper_hz = 0.0f);
+	REJECT(bad.handover_taper_hz = -1.0f);
 	REJECT(bad.handover_taper_hz = bad.handover_hz);
 	REJECT(bad.align_current_a = NAN);
 #undef REJECT
@@ -247,7 +247,7 @@ static void test_reverse_if_ramp_and_handover(void)
 
 	drive_to_handover(&sl);
 	assert(sl.state == SL_HANDOVER);
-	assert(near(sl_iq_cmd(&sl), -sl.cfg.handover_current_a));
+	assert(near(sl_iq_cmd(&sl), -sl.cfg.if_current_a));
 	vel = sl.elec_vel;
 	assert(near(vel, -SL_TWO_PI * sl.cfg.handover_hz));
 	/* 反向观测速度即使落在容差内也不能接管。 */
@@ -260,7 +260,7 @@ static void test_reverse_if_ramp_and_handover(void)
 		sl_step(&sl, DT, SL_NFO_CONFIRMED, sl.angle + 0.05f, vel);
 	assert(sl.state == SL_NFO && near(sl.elec_vel, vel));
 	assert(near(sl.id_base,
-		    -sl.cfg.handover_current_a * sinf(sl.blend_off)));
+		    -sl.cfg.if_current_a * sinf(sl.blend_off)));
 }
 
 static void test_nfo_tracks_phase_and_velocity(void)
@@ -493,6 +493,10 @@ static void test_id_blend_decays(void)
 	enter_nfo(&sl);
 	assert(near(sl_id_blend(&sl), 1.0f));
 
+	for (n = 0; n < sl.cfg.angle_blend_ticks; n++)
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, 0.5f, SL_TWO_PI * 80.0f);
+	assert(near(sl_id_blend(&sl), 1.0f));
+
 	for (n = 0; n < sl.cfg.id_blend_ticks / 2U; n++)
 		sl_step(&sl, DT, SL_NFO_CONFIRMED, 0.5f, SL_TWO_PI * 80.0f);
 	assert(sl_id_blend(&sl) > 0.4f);
@@ -562,21 +566,38 @@ static void test_handover_records_frame_delta(void)
 		delta += SL_TWO_PI;
 
 	assert(near(sl.blend_off, delta));
+	assert(near(sl.if_angle, wrap2pi(if_angle)));
 	assert(fabsf(sl.blend_off) > 0.5f); /* 实测约 88° */
 
 	/* Id 基数 = I·sin(Δ): 物理电流位于 I-f 帧 q 轴, 换帧后落到 d 轴 */
 	assert(fabsf(sl.id_base) > 0.5f);
-	(void)delta;
+	sl_step(&sl, DT, SL_NFO_CONFIRMED, nph, SL_TWO_PI * 80.0f);
+	assert(near(sl.if_angle, wrap2pi(if_angle + SL_TWO_PI * 80.0f * DT)));
 }
 
-/* I-f 两段电流: 升频段大电流保证拖得动, 末段提前降到小电流,
- * 使接管瞬间的 d 轴电流基数成比例下降。 */
+static void test_handover_retains_start_current(void)
+{
+	for (int direction = -1; direction <= 1; direction += 2) {
+		sl_t sl = make_default();
+		sl.cfg.if_current_a = 10.0f;
+		assert(sl_start_if(&sl, direction < 0));
+		drive_to_handover(&sl);
+		for (unsigned i = 0; i < sl.cfg.handover_hold; ++i) {
+			assert(sl.state == SL_HANDOVER);
+			assert(near(sl_iq_cmd(&sl), direction * 10.0f));
+			sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
+		}
+	}
+}
+
+/* 显式选择旧降流窗口的调试工具仍可复现对应过程。 */
 static void test_handover_current_tapers(void)
 {
 	sl_t sl = make_default();
 	uint32_t n = 0;
 	float at_start, at_end;
 
+	sl.cfg.handover_taper_hz = 20.0f;
 	assert(sl_start(&sl));
 	/* 预定位 + 升频, 直到频率进入降流区 */
 	while (sl.state != SL_IF_RAMP || sl.if_hz < sl.cfg.handover_hz -
@@ -958,6 +979,7 @@ int main(void)
 	test_abort_clears_runtime();
 	test_id_blend_decays();
 	test_handover_records_frame_delta();
+	test_handover_retains_start_current();
 	test_handover_current_tapers();
 	test_dt_guard();
 	test_idle_outputs_are_safe();

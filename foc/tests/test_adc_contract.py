@@ -388,24 +388,14 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("Config.current_limit, Config.protect_i_bus_max,", VOFA)
 
     def test_nfo_handover_seeds_torque_current_not_zero(self):
-        """接管瞬间 Iq 给定必须接续真实转矩分量, 不能归零。
-
-        I-f 阶段电流几乎全在强制帧 q 轴, 但对转子的转矩分量只有
-        I·cos(Δ)。归零会让转子在接管后 10ms 内掉速(仿真 3.9%),
-        观测器被迫跟一个减速的转子。用 I·cos(blend_off) 初始化速度环
-        积分器后掉速降到 0.8%, 且接管后 Iq=0.73A 与台架实测一致。
-        """
-        # 开环段 Iq 必须是可控固定值, 不能用 I·cos(blend_off):
-        # blend_off≈−86° 时 cos 只剩 0.07, 开环 100ms 内转子会掉到反转。
-        self.assertRegex(FOC, r"g_sl_openloop_iq = g_sl.if_direction \*\s+"
-                              r"g_sl_openloop_iq_set;")
-        self.assertNotRegex(
-            FOC, r"g_sl_openloop_iq =\s+foc_sensorless_iq_hold\(\) \* cosf")
-        self.assertRegex(FOC, r"Controller\.vel_integrator = g_sl_openloop_iq;")
-        # 归零写法不能再出现
-        self.assertNotRegex(FOC, r"Controller\.vel_integrator = 0\.0f;\s+"
-                                  r"Controller\.cur_setpoint = 0\.0f;\s+"
-                                  r"g_nfo_speed_filt = M_2PI")
+        transfer = FOC.split("static void foc_if_handover_current(", 1)[1]
+        transfer = transfer.split("\n}", 1)[0]
+        self.assertIn("CLAMP(sl_if_hold_iq(&g_sl), -limit, limit)", transfer)
+        self.assertIn("g_sl.angle - g_sl.if_angle", transfer)
+        self.assertIn("park_transform(0.0f, hold, phase_delta, id, iq);", transfer)
+        self.assertIn("g_sl.id_base = *id;", transfer)
+        self.assertIn("Controller.vel_integrator = *iq;", transfer)
+        self.assertIn("Controller.cur_setpoint = *iq;", transfer)
 
 
     def test_nfo_control_angle_is_rate_limited(self):
@@ -425,12 +415,13 @@ class AdcContractTests(unittest.TestCase):
                         nfo_branch.index("sl->angle = wrap_2pi(prev + d)"))
 
     def test_nfo_handover_publishes_current_before_next_speed_task(self):
-        adc = FOC.split("if ((prev != SL_NFO) && (g_sl.state == SL_NFO))", 1)[1]
-        entry, closed_loop = adc.split("if (g_sl.state == SL_NFO)", 1)
-        self.assertIn("float handover_iq = foc_sensorless_iq_hold();", entry)
-        self.assertIn("handover_iq *= cd;", entry)
-        self.assertRegex(entry, r"FOC\.Iq_set = CLAMP\(handover_iq,")
-        self.assertIn("iq_sl = CLAMP(FOC.Iq_set,", closed_loop)
+        transfer = FOC.split("static void foc_if_handover_current(", 1)[1]
+        transfer = transfer.split("\n}", 1)[0]
+        self.assertLess(transfer.index("FOC.Iq_set = *iq;"),
+                        transfer.index("g_sl_closed = true;"))
+        self.assertRegex(FOC, r"if \(!g_sl.direct && !g_sl_closed\)\s+"
+                              r"foc_if_handover_current\(&id_sl, &iq_sl\);")
+        self.assertIn("foc_sensorless_nfo_after_if() && !g_sl_closed", FOC)
 
         # ADC 可以抢占已经进入 I-f 分支的速度任务。
         override = CTRL.split("if (foc_sensorless_override_idq())", 1)[1]
@@ -633,28 +624,12 @@ class AdcContractTests(unittest.TestCase):
 
 
     def test_takeover_runs_current_openloop_before_speed_loop(self):
-        """接管后必须先电流开环一段, 再软切速度环。
-
-        20kHz 录波确认真正的敌人是速度环 13Hz 自持振荡 (转子被摆到
-        ±28%, 观测器在剧烈变速下失锁)。所以接管后先固定 Iq 让观测器在
-        稳定工况下收敛, 之后再把速度环切入, 且切入那一拍必须:
-          1. vel_setpoint 对齐实测转速 (不做阶跃);
-          2. vel_integrator 接续开环段实际 Iq (iq_set 连续)。
-        """
-        self.assertIn("g_sl_openloop_ticks", FOC)
-        self.assertIn("g_sl_openloop_iq", FOC)
-        self.assertIn("g_sl_closed", FOC)
-        # 开环段固定给接续值
-        oloop = FOC.split(
-            "if (!g_sl.direct && g_sl.nfo_ticks < g_sl_openloop_ticks)", 1,
-        )[1]
-        self.assertIn("iq_sl = g_sl_openloop_iq;", oloop.split("} else {", 1)[0])
-        # 切入时对齐目标与积分器
-        close = oloop.split("if (!g_sl_closed)", 1)[1].split("}", 1)[0]
-        self.assertIn("Controller.vel_setpoint =", close)
-        self.assertIn("Controller.vel_integrator", close)
-        self.assertIn("g_nfo_speed_filt", close)
-        # 在线可调
+        transfer = FOC.split("static void foc_if_handover_current(", 1)[1]
+        transfer = transfer.split("\n}", 1)[0]
+        self.assertIn("if (ticks >= blend && ticks >= g_sl_openloop_ticks)", transfer)
+        self.assertIn("Controller.vel_setpoint = foc_sensorless_speed_rps();", transfer)
+        self.assertIn("if (ticks < g_sl_openloop_ticks)", transfer)
+        self.assertIn("*iq += CLAMP(target - *iq, -step, step);", transfer)
         self.assertRegex(USB, r"case USB_CMD_SL_OPENLOOP:")
         self.assertIn("#define USB_CMD_SL_OPENLOOP", USB_H)
 

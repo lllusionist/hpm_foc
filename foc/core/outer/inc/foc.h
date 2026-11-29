@@ -297,9 +297,6 @@ bool foc_sensorless_reversal_uses_encoder(void);
 /* 接管后是否还处在"稳定期" (前 200ms): 此时应保持 I-f 转速、
  * 不做加速度前馈, 等观测器在 NFO 帧收敛后再加速。 */
 bool foc_sensorless_nfo_settling(void);
-/* 接管稳定期内应保持的转矩电流 (A): 取 I-f 接管段电流, 保证占空比
- * 有差模、观测器的重建电压非零。 */
-float foc_sensorless_iq_hold(void);
 float foc_sensorless_id_cmd(void);
 float foc_sensorless_iq_cmd(void);
 /* NFO 接管后的机械转速 (rps), 供速度环做反馈。 */
@@ -323,8 +320,7 @@ bool foc_set_flux_linkage(float wb);
  * id: 0=预定位电流 1=I-f 电流 2=I-f 起始频率 3=升频速率
  *     4=接管频率 5=接管转速容差 6=超时拍数 7=预定位时间 */
 bool foc_sensorless_set_param(uint8_t id, float value);
-/* 接管后电流开环时长 (拍, 20kHz)。0 = 关掉开环、直接闭速度环;
- * 默认 2000 (100ms)。用 0x6E 在线调, 扫这个值不必重烧。 */
+/* 0x6E 设置调试电流阶段的截止拍数，默认 0 表示关闭调试阶段。 */
 void foc_sensorless_set_openloop_ticks(float ticks);
 /* 开环段固定的 Iq (A), 默认 0.6。开环段没有速度反馈, 这个值要接近
  * 实际负载转矩电流, 否则 100ms 内会明显掉速或超速。0x6F 在线调。 */

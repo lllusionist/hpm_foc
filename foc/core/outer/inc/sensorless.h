@@ -49,20 +49,9 @@ typedef enum {
 typedef struct {
 	float align_current_a;	  /* 预定位电流 (A) */
 	float align_time_s;	  /* 预定位时间 (s) */
-	float if_current_a;	  /* I-f 升频段电流 (A): 需克服静摩擦+齿槽 */
-	/* 进入接管窗口后降到的电流 (A).
-	 * 升频段需要大电流才能拖得动 (实测 1A 完全跟不上, 5A 才能完全同步),
-	 * 但维持阶段只需克服运行阻力 (~0.7A)。而接管瞬间的 d 轴电流基数
-	 * 就等于当前 I-f 电流, 基数越大会让 Id 衰减幅度和过流风险成比例放大。
-	 * 故在 HANDOVER 窗口内把电流降下来 (实测 I-f 5A 时相电流峰峰值
-	 * 10~11.6A, 距 12A 保护只剩 2 倍余量)。 */
-	float handover_current_a;
-	/* 提前多少 Hz 开始降流 (相对 handover_hz).
-	 * 放在升频末段而不是接管窗口内: 接管判定只需 7.5ms 即可满足,
-	 * 若在 HANDOVER 才开始降流, 接管时电流仍是满值, 等于没降。
-	 * 该值取 20Hz (即 80Hz 接管时从 60Hz 开始降), 末段升速很慢,
-	 * 1.5A 仍有 2 倍于运行阻力的转矩余量。 */
-	float handover_taper_hz;
+	float if_current_a;	  /* I-f 强拖电流 (A) */
+	float handover_current_a; /* 显式启用调试降流时的终点电流 (A) */
+	float handover_taper_hz; /* 调试降流窗口 (Hz)，0 表示持流到锁相 */
 	float if_start_hz;	  /* I-f 起始电频率 (Hz) */
 	float if_ramp_hz_per_s;	  /* I-f 升频速率 (Hz/s) */
 	float handover_hz;	  /* 尝试接管的电频率 (Hz) */
@@ -82,11 +71,7 @@ typedef struct {
 	 * 超前约 90°, 换到 NFO 帧后就成了 d 轴电流). 若立刻把 Id 给定置 0,
 	 * 0.2V 的 d 轴电压缺口在 2.6µH 上几拍就能拉起 >12A, 实测直接过流跳闸. */
 	uint32_t id_blend_ticks;
-	/* 接管后参考系从 I-f 帧过渡到 NFO 帧所需拍数.
-	 * 0 = 立即跳帧 (推荐). 此时由调用者在同一拍把电流环 PI 积分状态
-	 * 按 -Δ 旋转, 保证物理电压矢量连续, 既不过流也不扰动观测器。
-	 * 非 0 = 让参考系匀速旋转过去; 实测会在这段时间内丢转矩
-	 * (参考系落后转子约 88°, Iq 几乎不出力), 仅作对照用。 */
+	/* 参考系过渡拍数。0 时立即换帧并旋转 PI 积分。 */
 	uint32_t angle_blend_ticks;
 } sl_cfg_t;
 
@@ -100,6 +85,7 @@ typedef struct {
 	float elec_vel;	  /* 输出电角速度 (rad/s) */
 	float if_hz;	  /* 当前 I-f 电频率幅值 (Hz) */
 	float if_direction; /* I-f 的转向，+1 或 -1 */
+	float if_angle; /* 交接期间延续的 I-f 电角度 */
 	float angle_err;  /* 最近一次 |NFO角 - I-f角| (rad) */
 	uint32_t ticks;	  /* I-f 阶段总拍数 */
 	uint32_t hold_cnt;
@@ -140,6 +126,7 @@ bool sl_override_idq(const sl_t *sl);
 
 float sl_id_cmd(const sl_t *sl);
 float sl_iq_cmd(const sl_t *sl);
+float sl_if_hold_iq(const sl_t *sl);
 /* 接管后 d 轴电流给定系数: 1 -> 0 (线性衰减), 用于无扰切换 */
 float sl_id_blend(const sl_t *sl);
 /* 接管后的有符号 d 轴电流；直启时随 q 轴给定增长而退让。 */
