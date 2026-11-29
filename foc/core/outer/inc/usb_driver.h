@@ -81,10 +81,7 @@
 // 死区补偿等效时间: float, 单位 ns (默认 140, 限幅 0~2000)
 #define USB_CMD_SET_DEAD_NS 0x6A
 
-/* 软件限流: float, 单位 A (限幅 0.5 ~ protect_over_current).
- * 只影响 dq 电流给定与速度环积分限幅, 不改硬件过流保护门限.
- * 用途: 无感接管调试时把电流基数压到 2.5A, 即使角度跑偏也撞不到 12A
- * 硬门限, 不伤板子. 不写 Flash, 掉电恢复默认值. */
+/* 电流给定限幅 (A)，上限为相过流阈值的 90%。 */
 #define USB_CMD_SET_CURRENT_LIMIT 0x6B
 
 /* 20kHz 环形录波 (见 foc.h FOC_TRACE_*)
@@ -100,6 +97,10 @@
 
 /* 开环段固定的 Iq: float, 单位 A (默认 0.6, 限幅 0~4). 不写 Flash. */
 #define USB_CMD_SL_OPENLOOP_IQ 0x6F
+
+/* 过流保护阈值 (A)，电流参数统一由 0x3F 保存到 Flash。 */
+#define USB_CMD_SET_IBUS_OC 0x70
+#define USB_CMD_SET_PHASE_OC 0x71
 
 // 电流阶跃测试: 40kHz 采 Iq 后整包回传 "$STEP,..." + 浮点数据
 #define USB_CMD_STEP_TEST 0x60

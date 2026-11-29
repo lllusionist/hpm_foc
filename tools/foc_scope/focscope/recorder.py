@@ -75,7 +75,7 @@ class Recorder:
         self.count += 1
 
     def add_event(self, name, value=None):
-        """记录一条命令事件; 连续相同值自动合并 (滑条连续发送)."""
+        """记录命令事件，合并连续相同的命令。"""
         if not self.active or not name:
             return
         text = name if value is None else "%s=%s" % (name, value)

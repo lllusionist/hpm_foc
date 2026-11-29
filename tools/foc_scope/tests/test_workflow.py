@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import call, patch
 
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from focscope import main_window
@@ -51,6 +53,7 @@ class TestNfoWorkflowPreflight(unittest.TestCase):
 
 class TestNfoMode(unittest.TestCase):
     CONFIG = "$FOCFG,CAL=1,PP=14,R=0.039,L=2.64e-6,LAM=0.000836,VLIM=40,OP=1,INV=0"
+    CURRENT_CONFIG = CONFIG.replace("OP=1", "OP=0") + ",CLIM=3.5,NFOI=1"
     IDLE = "$FOCSW,STATUS=0x0000,ERRORS=0x0000,ARM=0,ON=0,REACH=0"
 
     @classmethod
@@ -99,9 +102,6 @@ class TestNfoMode(unittest.TestCase):
     def test_select_enable_and_speed_starts_nfo(self):
         w = self.window
         self.select_and_enable()
-        w._on_target_slider(1000)
-        w._on_target_jump(2000)
-        self.tx.assert_not_called()
         self.submit_speed()
         self.assertEqual(self.tx.call_args_list, [call(CMD["getcfg"], None), call(CMD["get_status"], None)])
         self.assertFalse(w.btn_enable.isEnabled())
@@ -135,6 +135,54 @@ class TestNfoMode(unittest.TestCase):
         self.submit_speed()
         self.tx.assert_not_called()
 
+    def drag_target(self):
+        w = self.window
+        slider = w.sld_target
+        slider.resize(320, 34)
+        y = slider.height() // 2
+        QTest.mousePress(slider, Qt.LeftButton, pos=QPoint(80, y))
+        QTest.mouseMove(slider, QPoint(200, y))
+        self.assertEqual(slider.value(), slider._value_at(200))
+        self.assertAlmostEqual(float(w.ent_target.text()), slider.value() * w._target_step)
+        self.tx.assert_not_called()
+
+        release = QPoint(220, y)
+        target = slider._value_at(release.x()) * w._target_step
+        QTest.mouseRelease(slider, Qt.LeftButton, pos=release)
+        self.assertAlmostEqual(float(w.ent_target.text()), target)
+        return target
+
+    def test_target_slider_sends_only_the_final_value_for_each_mode(self):
+        for mode, key in ((0, "torque"), (1, "velocity"), (2, "position"), (3, "position")):
+            with self.subTest(mode=mode):
+                self.window.mode_buttons[mode].click()
+                self.tx.reset_mock()
+                target = self.drag_target()
+                self.tx.assert_called_once_with(CMD[key], target)
+
+    def test_target_slider_can_start_and_update_nfo_modes(self):
+        w = self.window
+        for mode, key, cfg in ((main_window.NFO_MODE, "velocity", self.CONFIG),
+                               (main_window.NFO_CURRENT_MODE, "torque", self.CURRENT_CONFIG)):
+            with self.subTest(mode=mode):
+                w.mode_buttons[mode].click()
+                w.btn_enable.click()
+                self.tx.reset_mock()
+                target = self.drag_target()
+                self.assertEqual(self.tx.call_args_list, [
+                    call(CMD["getcfg"], None), call(CMD["get_status"], None),
+                ])
+                self.reply(cfg=cfg)
+                self.assertEqual(self.tx.call_args_list[-2:], [
+                    call(CMD[key], target), call(CMD["sensorless_start"], None),
+                ])
+                self.feedback(4)
+                self.tx.reset_mock()
+                target = self.drag_target()
+                self.tx.assert_called_once_with(CMD[key], target)
+                w.btn_disable.click()
+                self.feedback(0)
+
     def test_negative_target_starts_nfo_and_positive_target_reverses_it(self):
         self.select_and_enable()
         self.window._send_target_value(-8.0)
@@ -146,6 +194,57 @@ class TestNfoMode(unittest.TestCase):
         self.feedback(4, -480)
         self.window._send_target_value(8.0)
         self.tx.assert_called_with(CMD["velocity"], 8.0)
+
+    def test_nfo_current_start_and_running_commands_use_signed_iq(self):
+        w = self.window
+        w.mode_buttons[main_window.NFO_CURRENT_MODE].click()
+        self.tx.assert_called_once_with(CMD["opmode"], 0.0)
+        self.tx.reset_mock()
+        w.btn_enable.click()
+        self.assertEqual(w.lbl_nfo_state.text(), "等待电流给定")
+        self.assertEqual(w.lbl_target.text(), "目标电流 (A)")
+        self.assertEqual(w.btn_send_target.text(), "发送电流")
+        w.btn_send_target.click()
+        self.tx.assert_not_called()
+
+        w.ent_target.setText("-1.5")
+        w.btn_send_target.click()
+        self.assertEqual(self.tx.call_args_list, [
+            call(CMD["getcfg"], None), call(CMD["get_status"], None),
+        ])
+        self.reply(cfg=self.CURRENT_CONFIG)
+        self.assertEqual(self.tx.call_args_list[-3:], [
+            call(CMD["set_anticog"], 0.0), call(CMD["torque"], -1.5),
+            call(CMD["sensorless_start"], None),
+        ])
+        self.feedback(4, -180)
+        self.tx.reset_mock()
+        w._send_target_value(2.0)
+        w._send_target_value(0.0)
+        self.assertEqual(self.tx.call_args_list, [
+            call(CMD["torque"], 2.0), call(CMD["torque"], 0.0),
+        ])
+
+    def test_nfo_current_requires_current_mode_and_device_limit(self):
+        w = self.window
+        w.mode_buttons[main_window.NFO_CURRENT_MODE].click()
+        w.btn_enable.click()
+        for cfg, target in (
+            (self.CURRENT_CONFIG.replace("OP=0", "OP=1"), 1.0),
+            (self.CURRENT_CONFIG.replace(",NFOI=1", ""), 1.0),
+            (self.CURRENT_CONFIG, 4.0),
+        ):
+            with self.subTest(cfg=cfg, target=target):
+                self.tx.reset_mock()
+                w._send_target_value(target)
+                self.reply(cfg=cfg)
+                self.assertNotIn(call(CMD["sensorless_start"], None), self.tx.call_args_list)
+                self.assertNotIn(call(CMD["torque"], target), self.tx.call_args_list)
+        self.tx.reset_mock()
+        w.ent_target.setText("3.501")
+        w.btn_send_target.click()
+        self.tx.assert_not_called()
+        self.assertEqual(w.ent_target.text(), "3.501")
 
     def test_refuses_armed_drive_and_uncalibrated_motor(self):
         w = self.window
@@ -197,6 +296,49 @@ class TestNfoMode(unittest.TestCase):
             call(CMD["velocity"], 8.0),
         ])
         self.assertFalse(w.mode_buttons[main_window.NFO_MODE].isEnabled())
+
+
+    def test_current_settings_use_device_values_and_request_readback(self):
+        w = self.window
+        w._apply_device_config(self.CURRENT_CONFIG + ",IBUSOC=6.5,PHASEOC=9")
+        steppers = w.left.steppers
+        for key, value in (("clim", 3.5), ("ibus_oc", 6.5), ("phase_oc", 9.0)):
+            with self.subTest(setting=key):
+                s = steppers[key]
+                self.assertTrue(s.isEnabled())
+                self.assertEqual(s.value(), value)
+                s.edit.setText("2.5")
+                self.tx.reset_mock()
+                s.send.click()
+                self.assertEqual(self.tx.call_args_list, [
+                    call(CMD[key], 2.5), call(CMD["getcfg"], None),
+                ])
+        w.mode_buttons[0].click()
+        cfg = self.CURRENT_CONFIG.replace("CLIM=3.5", "CLIM=1.8")
+        w._apply_device_config(cfg + ",IBUSOC=6.5,PHASEOC=2")
+        self.assertEqual(steppers["clim"].value(), 1.8)
+        self.assertEqual(w.sld_target.maximum(), 1800)
+
+    def test_saving_current_settings_sets_phase_threshold_before_dq_limit(self):
+        w = self.window
+        w._apply_device_config(self.CURRENT_CONFIG + ",IBUSOC=6.5,PHASEOC=9")
+        self.tx.reset_mock()
+        w.save_to_flash()
+        writes = self.tx.call_args_list
+        self.assertLess(writes.index(call(CMD["phase_oc"], 9.0)),
+                        writes.index(call(CMD["clim"], 3.5)))
+        self.assertIn(call(CMD["ibus_oc"], 6.5), writes)
+        self.assertEqual(writes[-2:], [call(CMD["save"], None), call(CMD["getcfg"], None)])
+
+    def test_save_with_older_firmware_skips_unavailable_thresholds(self):
+        w = self.window
+        w._apply_device_config(self.CURRENT_CONFIG)
+        w.save_to_flash()
+        for key in ("ibus_oc", "phase_oc"):
+            self.assertFalse(w.left.steppers[key].isEnabled())
+            self.assertNotIn(CMD[key], [args[0] for args, _ in self.tx.call_args_list])
+        self.assertTrue(w.left.steppers["clim"].isEnabled())
+        self.assertIn(call(CMD["clim"], 3.5), self.tx.call_args_list)
 
 
 if __name__ == "__main__":

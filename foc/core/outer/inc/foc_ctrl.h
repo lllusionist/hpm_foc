@@ -23,7 +23,7 @@ typedef struct sController {
 
 	volatile float input_position; /* 位置输入 (锁存值) */
 	volatile float input_velocity; /* 速度输入，电流环 ISR 同时用于无感换向判据 */
-	float input_current;  /* 电流输入 */
+	volatile float input_current; /* 电流输入，NFO 启动时由 ADC ISR 读取 */
 
 	float input_position_buffer; /* 位置输入缓冲 (命令写入) */
 	float input_velocity_buffer;

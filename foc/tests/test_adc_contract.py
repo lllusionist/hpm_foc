@@ -358,24 +358,24 @@ class AdcContractTests(unittest.TestCase):
             r"foc_disarm\(\);\s+foc_fault_request\(IDLE\);"
         )
 
-    def test_current_limit_tunable_stays_below_hardware_oc(self):
-        """无感接管调试靠软限流兜底: 必须能在线上改, 且永远低于硬件门限.
-
-        2026-11-25 离线仿真的结论是"控制角偏差 60~90 度才会撞 12A"。
-        实测第一步要先把电流基数压到 2.5A —— 即使角度跑偏, 相电流也被
-        dq 给定夹住, 撞不到硬门限, 不伤板子。所以这条命令必须:
-          1) 存在且只改 current_limit, 不动 protect_over_current;
-          2) 上限跟 protect_over_current 挂钩, 防止调成比保护还高;
-          3) 不写 Flash (掉电恢复默认, 避免调试值残留)。
-        """
+    def test_current_limit_stays_below_configured_phase_overcurrent(self):
         self.assertRegex(USB, r"case USB_CMD_SET_CURRENT_LIMIT:")
         branch = USB.split("case USB_CMD_SET_CURRENT_LIMIT:", 1)[1].split(
             "case ", 1
         )[0]
-        self.assertIn("Config.current_limit = v;", branch)
-        self.assertIn("Config.protect_over_current * 0.9f", branch)
+        self.assertIn("#define CURRENT_LIMIT_PHASE_RATIO 0.9f", USB)
+        self.assertIn("Config.protect_over_current * CURRENT_LIMIT_PHASE_RATIO", branch)
+        self.assertIn("Config.current_limit = clampf(v, CURRENT_LIMIT_MIN_A, hi);", branch)
         self.assertNotIn("protect_over_current =", branch)
-        self.assertNotIn("config_save", branch)
+        phase = USB.split("case USB_CMD_SET_PHASE_OC:", 1)[1].split("case ", 1)[0]
+        self.assertIn("limit * CURRENT_LIMIT_PHASE_RATIO", phase)
+        self.assertLess(phase.index("Config.current_limit = fminf("),
+                        phase.index("Config.protect_over_current = limit;"))
+        bus = USB.split("case USB_CMD_SET_IBUS_OC:", 1)[1].split("case ", 1)[0]
+        self.assertIn("Config.protect_i_bus_max = clampf(", bus)
+        self.assertIn("FOC.Ibus_filt > Config.protect_i_bus_max", TASK)
+        self.assertIn("CLIM=%.5g,IBUSOC=%.5g,PHASEOC=%.5g", VOFA)
+        self.assertIn("Config.current_limit, Config.protect_i_bus_max,", VOFA)
 
     def test_nfo_handover_seeds_torque_current_not_zero(self):
         """接管瞬间 Iq 给定必须接续真实转矩分量, 不能归零。
@@ -433,17 +433,28 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("float nfo_phase = FOC.nfo_phase;", tracking)
         self.assertIn("prev == SL_NFO && !acquiring && isfinite(nfo_phase)",
                       tracking)
-        self.assertIn("g_nfo_speed_filt * CURRENT_MEASURE_PERIOD", tracking)
-        self.assertIn("FOC_NFO_FEEDBACK_FILTER_ALPHA * error", tracking)
+        self.assertRegex(
+            tracking,
+            r"sl_track_nfo_phase\(tracked_nfo_phase,\s*"
+            r"&tracked_nfo_vel, nfo_phase, nfo_elec_vel,\s*"
+            r"CURRENT_MEASURE_PERIOD\)",
+        )
         self.assertIn("bool reversal_bridge = g_nfo_reversal_active;", tracking)
         self.assertRegex(
             tracking,
             r"sl_nfo_phase\s*=\s*reversal_bridge \?\s*"
             r"g_nfo_reversal_phase : nfo_phase;")
-        self.assertIn("float sl_nfo_vel = FOC.nfo_phase_vel;", tracking)
-        self.assertIn("sl_nfo_vel = g_nfo_reversal_elec_vel;", tracking)
-        self.assertIn("sl_nfo_vel = g_nfo_speed_filt;", tracking)
+        self.assertRegex(
+            tracking,
+            r"sl_nfo_vel\s*=\s*reversal_bridge \?\s*"
+            r"g_nfo_reversal_elec_vel : tracked_nfo_vel;",
+        )
         self.assertNotRegex(tracking, r"FOC\.nfo_phase\s*=")
+        self.assertRegex(
+            adc,
+            r"feedforward_elec_vel = g_nfo_reversal_active \?\s*"
+            r"g_nfo_reversal_elec_vel : g_nfo_speed_filt;",
+        )
 
         reversal = FOC.split("static void foc_nfo_update_reversal_state", 1)[1]
         self.assertIn("g_nfo_reversal_phase = g_sl.angle;", reversal)

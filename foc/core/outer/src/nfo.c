@@ -213,3 +213,85 @@ bool nfo_step(nfo_t *observer, float voltage_alpha, float voltage_beta,
 			   NFO_TWO_PI * NFO_PLL_MIN_ELECTRICAL_HZ;
 	return true;
 }
+
+void nfo_motion_reset(nfo_motion_t *motion)
+{
+	memset(motion, 0, sizeof(*motion));
+}
+
+void nfo_motion_step(nfo_motion_t *motion, const nfo_t *observer,
+		     uint32_t window_ticks, float voltage_alpha,
+		     float voltage_beta,
+		     float current_alpha, float current_beta)
+{
+	nfo_vector_t model_flux, delta, model_delta;
+	float gain, measured_a, measured_b, model_a, model_b, error_a, error_b;
+	float error_sq;
+
+	if (!observer->initialized || !isfinite(observer->flux_magnitude) ||
+	    observer->flux_magnitude <= NFO_MIN_FLUX_LINKAGE_WB ||
+	    !isfinite(voltage_alpha) || !isfinite(voltage_beta) ||
+	    !isfinite(current_alpha) || !isfinite(current_beta)) {
+		nfo_motion_reset(motion);
+		return;
+	}
+
+	if (motion->initialized) {
+		/* Lee 2010 (5)-(6): Δ磁链 = ∫(v - R i) dt - L Δi。
+		 * 电压为上一采样间隔的均值，电流按两端点取平均。 */
+		float di_alpha = current_alpha - motion->previous_current.alpha;
+		float di_beta = current_beta - motion->previous_current.beta;
+		float i_avg_alpha = current_alpha - 0.5f * di_alpha;
+		float i_avg_beta = current_beta - 0.5f * di_beta;
+
+		motion->flux_delta.alpha += observer->period *
+			(voltage_alpha - observer->resistance * i_avg_alpha) -
+			observer->inductance * di_alpha;
+		motion->flux_delta.beta += observer->period *
+			(voltage_beta - observer->resistance * i_avg_beta) -
+			observer->inductance * di_beta;
+		motion->ticks++;
+	}
+	motion->previous_current.alpha = current_alpha;
+	motion->previous_current.beta = current_beta;
+	if (motion->initialized && motion->ticks < window_ticks)
+		return;
+
+	/* 用式 (6) 的估计方向和式 (7) 的物理磁链幅值预测变化。 */
+	gain = observer->flux_squared / observer->flux_magnitude;
+	model_flux = (nfo_vector_t){ gain * observer->cosine,
+				      gain * observer->sine };
+	if (!motion->initialized) {
+		motion->start_model_flux = model_flux;
+		motion->initialized = true;
+		return;
+	}
+
+	delta = motion->flux_delta;
+	model_delta = (nfo_vector_t){
+		model_flux.alpha - motion->start_model_flux.alpha,
+		model_flux.beta - motion->start_model_flux.beta,
+	};
+	if (motion->have_previous_delta) {
+		/* 相邻等长窗口相减消去恒定电压偏差。模型和实测的
+		 * 转动信号都须大于二者的残差，静止也能满足的径向
+		 * 磁链幅值约束本身无法通过此校验。 */
+		measured_a = delta.alpha - motion->previous_delta.alpha;
+		measured_b = delta.beta - motion->previous_delta.beta;
+		model_a = model_delta.alpha -
+			motion->previous_model_delta.alpha;
+		model_b = model_delta.beta - motion->previous_model_delta.beta;
+		error_a = measured_a - model_a;
+		error_b = measured_b - model_b;
+		error_sq = error_a * error_a + error_b * error_b;
+		motion->confirmed = error_sq < measured_a * measured_a +
+			measured_b * measured_b &&
+			error_sq < model_a * model_a + model_b * model_b;
+	}
+	motion->previous_delta = delta;
+	motion->previous_model_delta = model_delta;
+	motion->have_previous_delta = true;
+	motion->start_model_flux = model_flux;
+	motion->flux_delta = (nfo_vector_t){ 0.0f, 0.0f };
+	motion->ticks = 0U;
+}

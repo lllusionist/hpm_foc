@@ -290,24 +290,27 @@ static void sl_enter_if(sl_t *sl)
 	sl->hold_cnt = 0U;
 }
 
-/* 接管后控制角每拍最大增量 (rad).
- *
- * 为什么需要: SL_NFO 里 control angle 直接取 nfo_phase, 没有任何滤波。
- * NFO 的 PLL 速度噪声极大 (台架 I-f 实测 std 46 rad/s, 前馈用的
- * g_nfo_speed_filt 有 slew 限幅保护, 但**相位没有**)。速度尖峰会在 4 拍
- * (PLL_DIVIDER) 内把相位推偏十几度, 逆 Park 出来的电压矢量跟着跳 ——
- * L=2.64µH 上 0.6V 错位一拍就是 3A 以上, 这就是接管后 ~110ms 过流的机制
- * (台架 24 帧数据: 第 23 帧 Id 从 0.13 跳到 3.66A, 第 24 帧 flux 崩到
- * 2.257mWb / 角度 -90°)。
- *
- * 取值: 0.06 rad/拍 @20kHz = 1200 rad/s 电角速度 = 13.6 rps (Pn=14),
- * 高于无感目标 8rps 一倍余量, 也高于 I-f 最高的 80Hz(502rad/s)。
- * 正常转动每拍只走 0.025rad, 完全不受限; blend 期间最大 0.033rad 也不受限。
- * 而 17° 的噪声尖峰 (0.3rad) 会被削到 0.06rad, 电流冲击降到 1/5。 */
+/* 限制控制角跳变。高速时在正常每拍转角之外保留少量校正余量。 */
 #define SL_MAX_PHASE_STEP 0.06f
 #define SL_PHASE_CORRECTION_STEP 0.01f
-#define SL_DIRECT_TRACK_ELEC_HZ 2.0f
+/* 20 kHz 下约 2 ms，滤掉短时速度纹波并保留负载阶跃时的角度响应。 */
+#define SL_NFO_PHASE_FILTER_ALPHA 0.025f
 #define SL_DIRECT_PHASE_STEP 0.006f
+
+float sl_track_nfo_phase(float phase, float *elec_vel, float pll_phase,
+			 float pll_elec_vel, float dt)
+{
+	*elec_vel += SL_NFO_PHASE_FILTER_ALPHA * (pll_elec_vel - *elec_vel);
+	float predicted = wrap_pi(phase + *elec_vel * dt);
+	float error = wrap_pi(pll_phase - predicted);
+	float correction = SL_NFO_PHASE_FILTER_ALPHA * error;
+
+	if (correction > SL_PHASE_CORRECTION_STEP)
+		correction = SL_PHASE_CORRECTION_STEP;
+	else if (correction < -SL_PHASE_CORRECTION_STEP)
+		correction = -SL_PHASE_CORRECTION_STEP;
+	return wrap_pi(predicted + correction);
+}
 
 void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 	     float nfo_elec_vel)
@@ -461,10 +464,11 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 				sl->status = SL_ERR_NO_LOCK;
 				break;
 			}
+			/* 无可信转动时保留最后一个控制角，以免估算漂移驱动 Park 角。 */
 			if (!sl->acquired && !nfo_valid && isfinite(nfo_phase) &&
-			    fabsf(nfo_elec_vel) <
-				SL_TWO_PI * SL_DIRECT_TRACK_ELEC_HZ) {
+			    isfinite(nfo_elec_vel)) {
 				sl->elec_vel = 0.0f;
+				sl->lost_cnt = 0U;
 				if (sl->nfo_ticks < UINT32_MAX)
 					sl->nfo_ticks++;
 				break;

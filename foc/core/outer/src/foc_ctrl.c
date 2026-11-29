@@ -362,6 +362,8 @@ void CONTROLLER_loop(void)
 
 	/* 速度反馈: 编码器; NFO 接管后改用观测器电角速度 / 极对数 */
 	bool nfo_active = foc_sensorless_nfo_active();
+	bool nfo_current_mode = nfo_active &&
+		Controller.ctrl_mode == CONTROL_MODE_CURRENT_RAMP;
 	bool nfo_reversal = nfo_active && foc_sensorless_reversal_active();
 	float vel_meas = encoder.vel; // rps
 	if (nfo_active)
@@ -584,16 +586,18 @@ void CONTROLLER_loop(void)
 		iq_set += cg / COGGING_SCALE;
 	}
 
-	if (nfo_reversal_ramp && iq_set * vel_meas < 0.0f) {
+	if ((nfo_reversal_ramp || nfo_current_mode) && iq_set * vel_meas < 0.0f) {
 		/* 回馈抬高母线电压时，在过压保护点之前收小制动电流。 */
 		float headroom = (Config.protect_over_voltage - FOC.Vbus) /
 			NFO_REGEN_VOLTAGE_MARGIN_V;
 		float brake_limit = current_limit * CLAMP(headroom, 0.0f, 1.0f);
 		float limited_iq = CLAMP(iq_set, -brake_limit, brake_limit);
 
-		Controller.vel_integrator = CLAMP(
-			Controller.vel_integrator + (limited_iq - iq_set),
-			-current_limit, current_limit);
+		if (nfo_reversal_ramp) {
+			Controller.vel_integrator = CLAMP(
+				Controller.vel_integrator + (limited_iq - iq_set),
+				-current_limit, current_limit);
+		}
 		iq_set = limited_iq;
 	}
 	if (nfo_reversal_ramp && !nfo_reversal &&

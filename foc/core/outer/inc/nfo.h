@@ -54,6 +54,23 @@ typedef struct {
 	bool reversal_active;
 } nfo_t;
 
+typedef struct {
+	float alpha;
+	float beta;
+} nfo_vector_t;
+
+typedef struct {
+	nfo_vector_t previous_current;
+	nfo_vector_t flux_delta;
+	nfo_vector_t start_model_flux;
+	nfo_vector_t previous_delta;
+	nfo_vector_t previous_model_delta;
+	uint32_t ticks;
+	bool initialized;
+	bool have_previous_delta;
+	bool confirmed;
+} nfo_motion_t;
+
 /* Inputs use SI units. Seed the stator-flux state with a known electrical angle. */
 bool nfo_init(nfo_t *observer, float resistance, float inductance,
 	      float flux_linkage, float period, float max_electrical_speed,
@@ -66,5 +83,13 @@ bool nfo_step(nfo_t *observer, float voltage_alpha, float voltage_beta,
 	      float current_alpha, float current_beta);
 
 void nfo_reset(nfo_t *observer);
+
+void nfo_motion_reset(nfo_motion_t *motion);
+
+/* Each pair of equal windows separates rotor-flux changes from DC bias. */
+void nfo_motion_step(nfo_motion_t *motion, const nfo_t *observer,
+		     uint32_t window_ticks, float voltage_alpha,
+		     float voltage_beta,
+		     float current_alpha, float current_beta);
 
 #endif

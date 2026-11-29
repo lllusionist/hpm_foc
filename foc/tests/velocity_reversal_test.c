@@ -132,6 +132,33 @@ static float zero_crossing_current(bool use_encoder)
 	return FOC.Iq_set;
 }
 
+static void check_nfo_current_control(float direction)
+{
+	prepare(direction);
+	Config.current_ramp_rate = 200.0f;
+	Controller.ctrl_mode = CONTROL_MODE_CURRENT_RAMP;
+	Controller.input_velocity = -25.0f * direction;
+	Controller.input_current_buffer = 1.5f * direction;
+	CONTROLLER_sync_callback();
+	CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - 0.04f * direction) < 0.0001f);
+	assert(Controller.vel_integrator == 0.0f);
+	for (unsigned tick = 0U; tick < 40U; ++tick)
+		CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set - 1.5f * direction) < 0.0001f);
+
+	/* Negative torque can brake while the rotor still turns forward. */
+	Controller.input_current_buffer = -1.5f * direction;
+	CONTROLLER_sync_callback();
+	for (unsigned tick = 0U; tick < 80U; ++tick)
+		CONTROLLER_loop();
+	assert(fabsf(FOC.Iq_set + 1.5f * direction) < 0.0001f);
+	FOC.Vbus = 27.95f;
+	CONTROLLER_loop();
+	assert(FOC.Iq_set * direction < 0.0f && fabsf(FOC.Iq_set) <= 0.41f);
+	assert(Controller.vel_integrator == 0.0f);
+}
+
 int main(void)
 {
 	check_linear_reversal(1.0f);
@@ -142,5 +169,7 @@ int main(void)
 	float iq_with_encoder = zero_crossing_current(true);
 	float iq_with_model = zero_crossing_current(false);
 	assert(iq_with_encoder < iq_with_model - 0.8f);
+	check_nfo_current_control(1.0f);
+	check_nfo_current_control(-1.0f);
 	return 0;
 }

@@ -100,14 +100,16 @@ static bool vofa_send_config(void)
 	    /* 相电压诊断放在最前面: VOFA 二进制流里偶发的 0x0A 会截断
 	     * ASCII 行, 放末尾就永远读不到。 */
 	    "$FOCFG,VAR=%u,VBR=%u,VCR=%u,VAM=%.0f,VBM=%.0f,VCM=%.0f,"
-	    "CLIM=%.5g,VLIM=%.5g,POSKP=%.5g,VELKP=%.5g,VELKI=%.5g,"
+	    "CLIM=%.5g,IBUSOC=%.5g,PHASEOC=%.5g,VLIM=%.5g,"
+	    "POSKP=%.5g,VELKP=%.5g,VELKI=%.5g,"
 	    "CURBW=%.5g,CURKP=%.5g,CURKI=%.5g,UV=%.5g,OV=%.5g,"
 	    "OP=%ld,INV=%ld,PP=%ld,TW=%.5g,PW=%.5g,VRR=%.5g,CRR=%.5g,"
 	    "PFBW=%.5g,CAL=%ld,R=%.5g,L=%.5g,LAM=%.5g,COG=%ld,"
-	    "PROF=%ld,VSRC=%ld,VERR=%.5g",
+	    "PROF=%ld,VSRC=%ld,VERR=%.5g,NFOI=1",
 	    (unsigned)FOC.va_raw, (unsigned)FOC.vb_raw, (unsigned)FOC.vc_raw,
 	    FOC.Va_midpoint, FOC.Vb_midpoint, FOC.Vc_midpoint,
-	    Config.current_limit, Config.velocity_limit, Config.pos_p_gain,
+	    Config.current_limit, Config.protect_i_bus_max,
+	    Config.protect_over_current, Config.velocity_limit, Config.pos_p_gain,
 	    Config.vel_p_gain, Config.vel_i_gain, Config.current_ctrl_bw,
 	    Config.current_kp, Config.current_ki, Config.protect_under_voltage,
 	    Config.protect_over_voltage, (long)Config.default_op_mode,

@@ -227,6 +227,7 @@ class TargetSlider(QSlider):
     def mouseReleaseEvent(self, ev):
         if ev.button() == Qt.LeftButton and self._dragging:
             self._dragging = False
+            self.setValue(self._value_at(ev.position().x()))
             self.jumped.emit(self.value())
             ev.accept()
             return
@@ -450,11 +451,18 @@ class LeftPanel(QWidget):
 
         # ---- 保护阈值 ----
         cf, cv = card("保护阈值")
-        for key, label, default, lo, hi, step, dec in (
-            ("uv", "欠压 V", _FW.get_float("protect_under_voltage", 9.0), 0.0, 60.0, 0.001, 3),
-            ("ov", "过压 V", _FW.get_float("protect_over_voltage", 15.0), 0.0, 60.0, 0.001, 3),
+        for key, label, default, lo, hi, step, help_text in (
+            ("uv", "欠压 V", _FW.get_float("protect_under_voltage", 9.0), 0.0, 60.0, 0.001, ""),
+            ("ov", "过压 V", _FW.get_float("protect_over_voltage", 15.0), 0.0, 60.0, 0.001, ""),
+            ("clim", "电流限制 A", _FW.get_float("current_limit", 1.5), 0.5, 14.4, 0.1,
+             "dq 电流给定的限幅，最高为相过流阈值的 90%"),
+            ("ibus_oc", "母线过流 A", _FW.get_float("protect_i_bus_max", 1.5), 0.1, 16.0, 0.1,
+             "滤波后的正向母线电流连续超过该值时触发保护"),
+            ("phase_oc", "相过流 A", _FW.get_float("protect_over_current", 2.0), 0.6, 16.0, 0.1,
+             "Ia、Ib、Ic 任一相的电流绝对值超过该值时快速关断"),
         ):
-            s = Stepper(label, default, lo, hi, step, dec)
+            s = Stepper(label, default, lo, hi, step, 3)
+            s.setToolTip(help_text)
             self.steppers[key] = s
             cv.addWidget(s)
         self.btn_save = QPushButton("保存到 Flash (3F)")

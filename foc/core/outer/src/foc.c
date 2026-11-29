@@ -35,6 +35,7 @@ static void disable_bldc_pwm_output(void);
 static float g_dead_ns_cur;
 
 static nfo_t nfo_observer;
+static nfo_motion_t nfo_startup_motion;
 static bool nfo_has_step;
 static float nfo_applied_voltage_alpha;
 static float nfo_applied_voltage_beta;
@@ -43,16 +44,11 @@ static float nfo_pending_voltage_beta;
 static float nfo_emf_dc_alpha;
 static float nfo_emf_dc_beta;
 
-static void foc_nfo_reset(void)
+static void foc_nfo_reset_estimate(void)
 {
 	nfo_reset(&nfo_observer);
+	nfo_motion_reset(&nfo_startup_motion);
 	nfo_has_step = false;
-	nfo_applied_voltage_alpha = 0.0f;
-	nfo_applied_voltage_beta = 0.0f;
-	nfo_pending_voltage_alpha = 0.0f;
-	nfo_pending_voltage_beta = 0.0f;
-	nfo_emf_dc_alpha = 0.0f;
-	nfo_emf_dc_beta = 0.0f;
 	FOC.nfo_phase = NAN;
 	FOC.nfo_phase_vel = NAN;
 	FOC.nfo_phase_error = NAN;
@@ -61,6 +57,17 @@ static void foc_nfo_reset(void)
 	FOC.nfo_flux_phase = NAN;
 	FOC.control_phase = NAN;
 	FOC.nfo_reversal_active = 0.0f;
+}
+
+static void foc_nfo_reset(void)
+{
+	foc_nfo_reset_estimate();
+	nfo_applied_voltage_alpha = 0.0f;
+	nfo_applied_voltage_beta = 0.0f;
+	nfo_pending_voltage_alpha = 0.0f;
+	nfo_pending_voltage_beta = 0.0f;
+	nfo_emf_dc_alpha = 0.0f;
+	nfo_emf_dc_beta = 0.0f;
 }
 
 /*==================== 无感启动与 NFO 闭环 ====================*/
@@ -542,6 +549,14 @@ static float foc_nfo_reversal_timeout(float speed, float relock_hz)
 
 static void foc_nfo_update_reversal_state(float observed_phase)
 {
+	/* 电流模式允许用反向转矩制动，转矩符号不代表速度目标。 */
+	if (Controller.ctrl_mode != CONTROL_MODE_VELOCITY_RAMP) {
+		g_nfo_reversal_active = false;
+		g_nfo_reversal_source = 0U;
+		g_nfo_target_direction = 0.0f;
+		return;
+	}
+
 	float target = Controller.input_velocity;
 	float bridge_target = Controller.vel_setpoint;
 	float relock_speed = nfo_observer.lock_speed;
@@ -1366,15 +1381,35 @@ static void foc_current(float Id_set, float Iq_set, float phase,
 		const float dc_gain = M_2PI * CURRENT_MEASURE_PERIOD;
 		float emf_alpha = obs_va - Config.phase_resistance * i_alpha;
 		float emf_beta = obs_vb - Config.phase_resistance * i_beta;
+		float interval_va = obs_va;
+		float interval_vb = obs_vb;
+		bool acquiring = g_sl.state == SL_NFO && g_sl.direct &&
+				 !g_sl.acquired;
 
-		nfo_emf_dc_alpha += dc_gain * (emf_alpha - nfo_emf_dc_alpha);
-		nfo_emf_dc_beta += dc_gain * (emf_beta - nfo_emf_dc_beta);
+		/* 用预定位阶段的偏置补偿起转，避免把起转反电势学成偏置。 */
+		if (!acquiring) {
+			nfo_emf_dc_alpha += dc_gain *
+				(emf_alpha - nfo_emf_dc_alpha);
+			nfo_emf_dc_beta += dc_gain *
+				(emf_beta - nfo_emf_dc_beta);
+		}
 		obs_va -= nfo_emf_dc_alpha;
 		obs_vb -= nfo_emf_dc_beta;
 		FOC.nfo_valpha = obs_va;
 		FOC.nfo_vbeta = obs_vb;
 		foc_nfo_observe(obs_va, obs_vb, i_alpha, i_beta, phase,
 				phase_vel);
+		if (acquiring) {
+			uint32_t window = g_sl.cfg.handover_hold / 2U;
+
+			/* 等长窗口自行消偏，用去直流前的区间电压检验转动。 */
+			if (isfinite(FOC.nfo_phase))
+				nfo_motion_step(&nfo_startup_motion,
+					&nfo_observer, window, interval_va,
+					interval_vb, i_alpha, i_beta);
+			else
+				nfo_motion_reset(&nfo_startup_motion);
+		}
 	}
 
 	float i_d, i_q;
@@ -1768,17 +1803,19 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 	if (g_sl_ready && sl_active(&g_sl)) {
 		sl_state_t prev = g_sl.state;
 		float nfo_phase = FOC.nfo_phase;
+		float nfo_elec_vel = FOC.nfo_phase_vel;
 		bool acquiring = g_sl.direct && !g_sl.acquired;
-		/* NLFO 后级 PLL 输出已平滑，但直接接入会把瞬时 PLL 速度纹波带进
-		 * 电流环。保留速度预测，并用独立的较快角度校正增益跟踪 PLL 相位。 */
+		/* 锁相后单独跟踪控制角，避免速度反馈和前馈的限加速拖慢 Park 角。 */
 		static float tracked_nfo_phase;
+		static float tracked_nfo_vel;
 		if (prev == SL_NFO && !acquiring && isfinite(nfo_phase) &&
-		    isfinite(tracked_nfo_phase)) {
-			float predicted = wrap_pi_fast(tracked_nfo_phase +
-				g_nfo_speed_filt * CURRENT_MEASURE_PERIOD);
-			float error = wrap_pi_fast(nfo_phase - predicted);
-			nfo_phase = wrap_pi_fast(predicted +
-				FOC_NFO_FEEDBACK_FILTER_ALPHA * error);
+		    isfinite(nfo_elec_vel) && isfinite(tracked_nfo_phase) &&
+		    isfinite(tracked_nfo_vel)) {
+			nfo_phase = sl_track_nfo_phase(tracked_nfo_phase,
+				&tracked_nfo_vel, nfo_phase, nfo_elec_vel,
+				CURRENT_MEASURE_PERIOD);
+		} else {
+			tracked_nfo_vel = nfo_elec_vel;
 		}
 		tracked_nfo_phase = nfo_phase;
 		if (prev == SL_NFO && !acquiring)
@@ -1788,7 +1825,8 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 			foc_nfo_lockable();
 		float sl_nfo_phase = reversal_bridge ?
 			g_nfo_reversal_phase : nfo_phase;
-		float sl_nfo_vel = FOC.nfo_phase_vel;
+		float sl_nfo_vel = reversal_bridge ?
+			g_nfo_reversal_elec_vel : tracked_nfo_vel;
 
 		if (acquiring) {
 			bool current_mode =
@@ -1798,19 +1836,17 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 
 			g_nfo_target_direction = (target > 0.0f) - (target < 0.0f);
 			sl_nfo_valid = sl_nfo_valid && nfo_has_step &&
-				       (target * FOC.nfo_phase_vel > 0.0f);
+				       nfo_startup_motion.confirmed &&
+				       (target * nfo_elec_vel > 0.0f);
 		}
-		if (reversal_bridge)
-			sl_nfo_vel = g_nfo_reversal_elec_vel;
-		else if (prev == SL_NFO && !acquiring && isfinite(sl_nfo_vel))
-			sl_nfo_vel = g_nfo_speed_filt;
 		sl_step(&g_sl, CURRENT_MEASURE_PERIOD, sl_nfo_valid,
 			sl_nfo_phase, sl_nfo_vel);
 
 		if (prev == SL_ALIGN && g_sl.direct && g_sl.state == SL_NFO) {
-			/* 用预定位的静止角重新初始化观测器。 */
-			foc_nfo_reset();
+			/* 用静止角播种，保留已学习的电压偏置和 PWM 电压历史。 */
+			foc_nfo_reset_estimate();
 			tracked_nfo_phase = g_sl.angle;
+			tracked_nfo_vel = 0.0f;
 			g_nfo_speed_filt = 0.0f;
 			g_nfo_hold_ticks = FOC_SL_SPEED_HOLD_TICKS;
 			g_sl_closed = true;
@@ -2013,6 +2049,9 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 			 * OCIQ=11.5A 而指令只有 3.3A)。 */
 			float feedforward_elec_vel = g_nfo_reversal_active ?
 				g_nfo_reversal_elec_vel : g_nfo_speed_filt;
+			/* 接管前的速度还在验证，禁止它产生反电势前馈。 */
+			if (g_sl.direct && !g_sl.acquired)
+				feedforward_elec_vel = 0.0f;
 			foc_sensorless_current(id_sl, iq_sl, sl_phase,
 					       feedforward_elec_vel);
 		}

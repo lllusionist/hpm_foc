@@ -21,6 +21,7 @@ class SensorlessTests(unittest.TestCase):
                     "-I", str(OUTER / "inc"),
                     str(TESTS / "sensorless_test.c"),
                     str(OUTER / "src/sensorless.c"),
+                    str(OUTER / "src/nfo.c"),
                     "-lm", "-o", str(executable),
                 ],
                 capture_output=True,

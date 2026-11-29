@@ -4,6 +4,13 @@
 #include "foc_ctrl.h"
 #include "vofa.h"
 
+#define CURRENT_LIMIT_MIN_A 0.5f
+#define CURRENT_LIMIT_PHASE_RATIO 0.9f
+#define PHASE_OC_MIN_A 0.6f
+#define IBUS_OC_MIN_A 0.1f
+/* 5 mΩ × 20，3.3 V 居中采样的名义量程为 ±16.5 A。 */
+#define CURRENT_PROTECTION_MAX_A 16.0f
+
 /* 把参数钳到 [lo, hi]; 调用前已保证 v 有限 */
 static float clampf(float v, float lo, float hi)
 {
@@ -339,20 +346,29 @@ void USB_parse_frame(UsbFrame *frame)
 		break;
 	}
 
-	/* 软件限流 (A). 只夹 dq 给定与速度环积分, 不动硬件过流门限.
-	 * 无感接管调试专用: 压到 2.5A 后即使角度跑偏也撞不到 12A 硬门限.
-	 * 上限取 protect_over_current 的 90%, 保证它始终低于硬件保护. */
 	case USB_CMD_SET_CURRENT_LIMIT: {
 		float v = data_to_float(&frame->data[0]);
-		float hi = Config.protect_over_current * 0.9f;
+		float hi = Config.protect_over_current * CURRENT_LIMIT_PHASE_RATIO;
 
-		if (!isfinite(v) || (hi < 0.5f))
+		if (hi < CURRENT_LIMIT_MIN_A)
 			break;
-		if (v < 0.5f)
-			v = 0.5f;
-		else if (v > hi)
-			v = hi;
-		Config.current_limit = v;
+		Config.current_limit = clampf(v, CURRENT_LIMIT_MIN_A, hi);
+		break;
+	}
+
+	case USB_CMD_SET_IBUS_OC:
+		Config.protect_i_bus_max = clampf(data_to_float(&frame->data[0]),
+			IBUS_OC_MIN_A, CURRENT_PROTECTION_MAX_A);
+		break;
+
+	case USB_CMD_SET_PHASE_OC: {
+		float limit = clampf(data_to_float(&frame->data[0]),
+			PHASE_OC_MIN_A, CURRENT_PROTECTION_MAX_A);
+
+		/* 降低相过流阈值时先收紧电流给定，保留过流余量。 */
+		Config.current_limit = fminf(Config.current_limit,
+			limit * CURRENT_LIMIT_PHASE_RATIO);
+		Config.protect_over_current = limit;
 		break;
 	}
 

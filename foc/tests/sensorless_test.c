@@ -1,12 +1,14 @@
 /* 无感启动状态机契约测试 (宿主机 gcc).
  * 编译: gcc -std=c11 -O2 -Wall -Wextra -Werror -I../core/outer/inc \
- *            sensorless_test.c ../core/outer/src/sensorless.c -lm
+ *            sensorless_test.c ../core/outer/src/sensorless.c \
+ *            ../core/outer/src/nfo.c -lm
  */
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "nfo.h"
 #include "sensorless.h"
 
 #define DT (1.0f / 20000.0f)
@@ -575,6 +577,48 @@ static void test_phase_tracks_above_original_step_limit(void)
 	assert(fabsf(remainderf(phase - sl.angle, SL_TWO_PI)) < 0.01f);
 }
 
+static void test_locked_nfo_phase_tracks_load_deceleration(void)
+{
+	/* Replay the pre-fault deceleration rate on the 14-pole-pair motor. */
+	const float deceleration = SL_TWO_PI * 14.0f * 264.0f;
+
+	for (int direction = -1; direction <= 1; direction += 2) {
+		sl_t sl = make_default();
+		float pll_phase = 0.0f;
+		float tracked_phase = 0.0f;
+		float pll_speed = direction * SL_TWO_PI * 14.0f * 14.7f;
+		float tracked_speed = pll_speed;
+		float peak_phase_error = 0.0f;
+
+		sl.state = SL_NFO;
+		sl.direct = true;
+		sl.acquired = true;
+		for (unsigned int i = 0; i < 600U; ++i) {
+			pll_speed -= direction * deceleration * DT;
+			pll_phase = wrap2pi(pll_phase + pll_speed * DT);
+			tracked_phase = sl_track_nfo_phase(tracked_phase,
+				&tracked_speed, pll_phase, pll_speed, DT);
+			sl_step(&sl, DT, true, tracked_phase, tracked_speed);
+			float error = fabsf(remainderf(pll_phase - sl.angle,
+				SL_TWO_PI));
+
+			peak_phase_error = fmaxf(peak_phase_error, error);
+		}
+		assert(sl.state == SL_NFO);
+		assert(peak_phase_error < 0.20f);
+	}
+}
+
+static void test_locked_nfo_phase_rejects_single_sample_spike(void)
+{
+	float tracked_speed = 500.0f;
+	float phase = sl_track_nfo_phase(0.0f, &tracked_speed,
+					2.0f, 1500.0f, DT);
+
+	assert(tracked_speed < 550.0f);
+	assert(fabsf(phase - tracked_speed * DT) <= 0.010001f);
+}
+
 static void test_direct_start_tracks_both_directions(void)
 {
 	for (int direction = -1; direction <= 1; direction += 2) {
@@ -620,11 +664,117 @@ static void test_direct_start_times_out_without_lock(void)
 	assert(sl.state == SL_FAILED && sl.status == SL_ERR_NO_LOCK);
 }
 
+/* An ideal current loop drives a 14-pole-pair SPMSM. Terminal voltage comes
+ * from Lee (1) over each sample interval, with a DC reconstruction error. */
+static void test_direct_start_motion_model(float target_iq, bool blocked)
+{
+	const double resistance = 0.023081;
+	const double inductance = 5.3011e-6;
+	const double flux = 0.00069039;
+	const double pole_pairs = 14.0;
+	const double inertia = 2.0e-5;
+	const double load = fabsf(target_iq) > 2.0f ? 0.030 : 0.008;
+	const double sign = copysign(1.0, target_iq);
+	const double voltage_bias_a = -0.022;
+	const double voltage_bias_b = sign * 0.070;
+	const double min_speed = SL_TWO_PI * NFO_PLL_MIN_ELECTRICAL_HZ;
+	double dc_a = blocked ? 0.0 : 0.9 * voltage_bias_a;
+	double dc_b = blocked ? 0.0 : 0.9 * voltage_bias_b;
+	double seed, rotor_phase, rotor_speed = 0.0, iq = 0.0;
+	double previous_ia, previous_ib;
+	unsigned int closed_ticks = 0U;
+	bool pll_crossed_min_speed = false;
+	sl_t sl = make_default();
+	nfo_t observer;
+	nfo_motion_t motion = { 0 };
+
+	sl.cfg.align_time_s = DT;
+	assert(sl_start_direct(&sl));
+	sl_step(&sl, DT, false, 0.0f, 0.0f);
+	assert(sl.state == SL_NFO);
+	seed = sl.angle;
+	rotor_phase = seed;
+	previous_ia = sl.cfg.align_current_a * cos(seed);
+	previous_ib = sl.cfg.align_current_a * sin(seed);
+	assert(nfo_init(&observer, resistance, inductance, flux, DT, 3500.0f,
+		seed, 0.0f, resistance * previous_ia + voltage_bias_a - dc_a,
+		resistance * previous_ib + voltage_bias_b - dc_b,
+		previous_ia, previous_ib));
+	nfo_motion_step(&motion, &observer, sl.cfg.handover_hold / 2U,
+		0.0f, 0.0f, previous_ia, previous_ib);
+
+	for (unsigned int i = 0; i < 32000U && sl.state == SL_NFO; ++i) {
+		double id = sl_id_ref(&sl);
+		double ia, ib, torque, next_phase, va, vb;
+		bool lockable;
+
+		iq = sign * fmin(fabs(target_iq), fabs(iq) + 200.0 * DT);
+		ia = id * cos(sl.angle) - iq * sin(sl.angle);
+		ib = id * sin(sl.angle) + iq * cos(sl.angle);
+		torque = 1.5 * pole_pairs * flux *
+			(-ia * sin(rotor_phase) + ib * cos(rotor_phase)) -
+			0.00001 * rotor_speed;
+		if (!blocked && (fabs(rotor_speed) >= 1e-4 ||
+				 fabs(torque) > load))
+			rotor_speed += pole_pairs * DT / inertia *
+				(torque - copysign(load,
+					fabs(rotor_speed) < 1e-4 ? torque :
+					rotor_speed));
+		next_phase = rotor_phase + rotor_speed * DT;
+		va = resistance * 0.5 * (ia + previous_ia) +
+			inductance * (ia - previous_ia) / DT + voltage_bias_a +
+			flux * (cos(next_phase) - cos(rotor_phase)) / DT;
+		vb = resistance * 0.5 * (ib + previous_ib) +
+			inductance * (ib - previous_ib) / DT + voltage_bias_b +
+			flux * (sin(next_phase) - sin(rotor_phase)) / DT;
+		if (sl.acquired) {
+			dc_a += SL_TWO_PI * DT * (va - resistance * ia - dc_a);
+			dc_b += SL_TWO_PI * DT * (vb - resistance * ib - dc_b);
+		}
+		assert(nfo_step(&observer, va - dc_a, vb - dc_b, ia, ib));
+		nfo_motion_step(&motion, &observer, sl.cfg.handover_hold / 2U,
+			va, vb, ia, ib);
+		lockable = fabsf(observer.phase_vel) >= min_speed &&
+			observer.flux_magnitude >= 0.5 * flux &&
+			observer.flux_magnitude <= 1.8 * flux;
+		if (!sl.acquired) {
+			pll_crossed_min_speed |= lockable &&
+				sign * observer.phase_vel > 0.0;
+			lockable = lockable && motion.confirmed &&
+				sign * observer.phase_vel > 0.0;
+		}
+		sl_step(&sl, DT, lockable, observer.phase, observer.phase_vel);
+		rotor_phase = next_phase;
+		previous_ia = ia;
+		previous_ib = ib;
+		if (blocked)
+			assert(sl.angle == seed);
+		if (sl.acquired && ++closed_ticks >= 800U)
+			break;
+	}
+	assert(pll_crossed_min_speed);
+	if (blocked) {
+		assert(!sl.acquired);
+		assert(sl.state == SL_FAILED && sl.status == SL_ERR_NO_LOCK);
+	} else {
+		assert(sl.acquired && sl.state == SL_NFO && sl.status == SL_OK);
+		assert(sign * rotor_speed >= min_speed);
+	}
+}
+
 int main(void)
 {
 	test_direct_start_tracks_both_directions();
 	test_direct_start_times_out_without_lock();
+	test_direct_start_motion_model(6.0f, true);
+	test_direct_start_motion_model(-6.0f, true);
+	test_direct_start_motion_model(1.6f, false);
+	test_direct_start_motion_model(-1.6f, false);
+	test_direct_start_motion_model(6.0f, false);
+	test_direct_start_motion_model(-6.0f, false);
 	test_phase_tracks_above_original_step_limit();
+	test_locked_nfo_phase_tracks_load_deceleration();
+	test_locked_nfo_phase_rejects_single_sample_spike();
 	test_param_validation();
 	test_start_only_from_idle();
 	test_align_holds_angle();

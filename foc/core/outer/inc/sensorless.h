@@ -137,6 +137,10 @@ float sl_id_blend(const sl_t *sl);
 /* 接管后 d 轴电流给定绝对值 (= id_base * 衰减系数), 带符号 */
 float sl_id_ref(const sl_t *sl);
 
+/* 跟踪已锁相的 PLL 角度。输入为有限值，dt 为电流环周期。 */
+float sl_track_nfo_phase(float phase, float *elec_vel, float pll_phase,
+			 float pll_elec_vel, float dt);
+
 /* 推进一步. nfo_* 为观测器当拍输出. */
 void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 	     float nfo_elec_vel);
