@@ -7,6 +7,15 @@ from focscope.serial_io import SerialIO
 
 
 class TestSerialIO(unittest.TestCase):
+    def test_invalid_scalar_is_not_sent_or_treated_as_a_link_error(self):
+        io = SerialIO()
+        io.ser = Mock()
+
+        for value in (float("nan"), float("inf"), 1e300, "invalid"):
+            self.assertFalse(io.send(CMD["torque"], value))
+        io.ser.write.assert_not_called()
+        self.assertFalse(io.link_lost)
+
     def test_complete_write_updates_tx_count(self):
         io = SerialIO()
         io.ser = Mock()

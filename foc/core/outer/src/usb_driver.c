@@ -21,13 +21,20 @@ static float clampf(float v, float lo, float hi)
 	return v;
 }
 
-void USB_parse_frame(UsbFrame *frame)
+void USB_parse_frame(const UsbFrame *frame)
 {
 	uint8_t id = frame->id;
+	float value;
 
-	/* 所有命令的参数都是 float: NaN/Inf 一律丢弃整帧.
-	 * NaN 经 CLAMP(MIN/MAX) 会变成下限, 导致负向满幅输出 */
-	if (!isfinite(data_to_float(&frame->data[0])))
+	/* 掩码是原始位域，任意 32 位模式都有效。 */
+	if (id == USB_CMD_VOFA_MASK_LO || id == USB_CMD_VOFA_MASK_HI) {
+		vofa_set_channel_mask(id == USB_CMD_VOFA_MASK_HI,
+				      usb_frame_payload(frame));
+		return;
+	}
+
+	/* 非有限的浮点参数不能参与限幅或整数转换。 */
+	if (!usb_frame_float(frame, &value))
 		return;
 
 	switch (id) {
@@ -46,7 +53,6 @@ void USB_parse_frame(UsbFrame *frame)
 
 	// 中断里只记请求, 由 1kHz 控制任务执行
 	case USB_CMD_SET_OP_MODE: {
-		float value = data_to_float(&frame->data[0]);
 		tControlMode mode;
 
 		if (value < 0.0f || value > CONTROL_MODE_POSITION_PROFILE)
@@ -68,21 +74,17 @@ void USB_parse_frame(UsbFrame *frame)
 		break;
 
 	case USB_CMD_STEP_BASE:
-		FOC_step_set_base(data_to_float(&frame->data[0]));
+		FOC_step_set_base(value);
 		break;
 
 	case USB_CMD_STEP_TEST:
 		// 40kHz 电流阶跃测试 (锁转子; 采完由 vofa 任务整包回传)
-		FOC_step_start(data_to_float(&frame->data[0]));
+		FOC_step_start(value);
 		break;
 
 	case USB_CMD_SET_TORQUE: {
-		float current = data_to_float(&frame->data[0]);
-
-		if (current < -Config.current_limit)
-			current = -Config.current_limit;
-		if (current > Config.current_limit)
-			current = Config.current_limit;
+		float current = clampf(value, -Config.current_limit,
+				       Config.current_limit);
 
 		if (Config.invert_motor_dir)
 			Controller.input_current_buffer = -current;
@@ -93,12 +95,8 @@ void USB_parse_frame(UsbFrame *frame)
 	}
 
 	case USB_CMD_SET_VELOCITY: {
-		float velocity = data_to_float(&frame->data[0]);
-
-		if (velocity < -Config.velocity_limit)
-			velocity = -Config.velocity_limit;
-		if (velocity > Config.velocity_limit)
-			velocity = Config.velocity_limit;
+		float velocity = clampf(value, -Config.velocity_limit,
+					Config.velocity_limit);
 
 		if (Config.invert_motor_dir)
 			Controller.input_velocity_buffer = -velocity;
@@ -109,13 +107,7 @@ void USB_parse_frame(UsbFrame *frame)
 	}
 
 	case USB_CMD_SET_POSITION: {
-		float position = data_to_float(&frame->data[0]);
-
-		// 位置为单圈机械角(rad), 允许正负, 限幅到 [-π, π]
-		if (position > 3.14159265f)
-			position = 3.14159265f;
-		if (position < -3.14159265f)
-			position = -3.14159265f;
+		float position = clampf(value, -M_PI, M_PI);
 
 		if (Config.invert_motor_dir)
 			Controller.input_position_buffer = -position;
@@ -156,44 +148,34 @@ void USB_parse_frame(UsbFrame *frame)
 
 	/* 无感参数在线调整: 只能在 IDLE 时改, 改完重算状态机 */
 	case USB_CMD_SL_ALIGN_CURRENT:
-		(void)foc_sensorless_set_param(0,
-					       data_to_float(&frame->data[0]));
+		(void)foc_sensorless_set_param(0, value);
 		break;
 	case USB_CMD_SL_IF_CURRENT:
-		(void)foc_sensorless_set_param(1,
-					       data_to_float(&frame->data[0]));
+		(void)foc_sensorless_set_param(1, value);
 		break;
 	case USB_CMD_SL_IF_START_HZ:
-		(void)foc_sensorless_set_param(2,
-					       data_to_float(&frame->data[0]));
+		(void)foc_sensorless_set_param(2, value);
 		break;
 	case USB_CMD_SL_IF_RAMP:
-		(void)foc_sensorless_set_param(3,
-					       data_to_float(&frame->data[0]));
+		(void)foc_sensorless_set_param(3, value);
 		break;
 	case USB_CMD_SL_HANDOVER_HZ:
-		(void)foc_sensorless_set_param(4,
-					       data_to_float(&frame->data[0]));
+		(void)foc_sensorless_set_param(4, value);
 		break;
 	case USB_CMD_SL_HANDOVER_ANGLE:
-		(void)foc_sensorless_set_param(5,
-					       data_to_float(&frame->data[0]));
+		(void)foc_sensorless_set_param(5, value);
 		break;
 	case USB_CMD_SL_TIMEOUT:
-		(void)foc_sensorless_set_param(6,
-					       data_to_float(&frame->data[0]));
+		(void)foc_sensorless_set_param(6, value);
 		break;
 	case USB_CMD_SL_ALIGN_TIME:
-		(void)foc_sensorless_set_param(7,
-					       data_to_float(&frame->data[0]));
+		(void)foc_sensorless_set_param(7, value);
 		break;
 	case USB_CMD_SL_HANDOVER_CURRENT:
-		(void)foc_sensorless_set_param(8,
-					       data_to_float(&frame->data[0]));
+		(void)foc_sensorless_set_param(8, value);
 		break;
 	case USB_CMD_SL_TAPER_HZ:
-		(void)foc_sensorless_set_param(9,
-					       data_to_float(&frame->data[0]));
+		(void)foc_sensorless_set_param(9, value);
 		break;
 
 	/* 故障锁存后必须先禁用再发 0x26 清除, 才能重新使能 */
@@ -206,81 +188,49 @@ void USB_parse_frame(UsbFrame *frame)
 		break;
 
 	// 在线调电流环 PI
-	case USB_CMD_SET_CUR_KP: {
-		float Cur_Kp = data_to_float(&frame->data[0]);
-		if (Cur_Kp < 0.0f)
-			Cur_Kp = 0.0f;
-		if (Cur_Kp > 1.0e5f)
-			Cur_Kp = 1.0e5f;
-		FOC.current_ctrl_p_gain = Cur_Kp;
-		Config.current_kp = Cur_Kp;
+	case USB_CMD_SET_CUR_KP:
+		value = clampf(value, 0.0f, 1.0e5f);
+		FOC.current_ctrl_p_gain = value;
+		Config.current_kp = value;
 		break;
-	}
 
-	case USB_CMD_SET_CUR_KI: {
-		float Cur_Ki = data_to_float(&frame->data[0]);
-		if (Cur_Ki < 0.0f)
-			Cur_Ki = 0.0f;
-		if (Cur_Ki > 1.0e7f)
-			Cur_Ki = 1.0e7f;
-		FOC.current_ctrl_i_gain = Cur_Ki;
-		Config.current_ki = Cur_Ki;
+	case USB_CMD_SET_CUR_KI:
+		value = clampf(value, 0.0f, 1.0e7f);
+		FOC.current_ctrl_i_gain = value;
+		Config.current_ki = value;
 		break;
-	}
 
-	case USB_CMD_SET_MOTOR_PROFILE: {
-		// float 里放档位编号: 0=4310 1=5210 2=2312
-		int32_t idx = (int32_t)(data_to_float(&frame->data[0]) + 0.5f);
-
-		if (idx < 0)
-			idx = 0;
-		if (idx > MOTOR_PROFILE_MAX)
-			idx = MOTOR_PROFILE_MAX;
-		Controller.motor_profile_pending = idx;
+	case USB_CMD_SET_MOTOR_PROFILE:
+		value = clampf(value, 0.0f, (float)MOTOR_PROFILE_MAX);
+		Controller.motor_profile_pending = (int32_t)(value + 0.5f);
 		break;
-	}
 
-	case USB_CMD_SET_CUR_BW: {
-		float bw = data_to_float(&frame->data[0]);
-		if (bw < 50.0f)
-			bw = 50.0f;
-		if (bw > 2000.0f)
-			bw = 2000.0f;
-		Config.current_ctrl_bw = bw;
-		FOC_update_current_ctrl_gain(bw);
+	case USB_CMD_SET_CUR_BW:
+		value = clampf(value, 50.0f, 2000.0f);
+		Config.current_ctrl_bw = value;
+		FOC_update_current_ctrl_gain(value);
 		break;
-	}
 
-	case USB_CMD_SET_VEL_KP: {
-		Config.vel_p_gain =
-		    clampf(data_to_float(&frame->data[0]), 0.0f, 100.0f);
+	case USB_CMD_SET_VEL_KP:
+		Config.vel_p_gain = clampf(value, 0.0f, 100.0f);
 		break;
-	}
 
-	case USB_CMD_SET_VEL_KI: {
-		Config.vel_i_gain =
-		    clampf(data_to_float(&frame->data[0]), 0.0f, 10000.0f);
+	case USB_CMD_SET_VEL_KI:
+		Config.vel_i_gain = clampf(value, 0.0f, 10000.0f);
 		break;
-	}
 
-	case USB_CMD_SET_POS_KP: {
-		Config.pos_p_gain =
-		    clampf(data_to_float(&frame->data[0]), 0.0f, 1000.0f);
+	case USB_CMD_SET_POS_KP:
+		Config.pos_p_gain = clampf(value, 0.0f, 1000.0f);
 		break;
-	}
 
-	// 保护阈值 (改完用 0x3F 存 Flash); 量程按 16:1 分压 × 3.3V 约 52.8V
-	case USB_CMD_SET_UNDER_VOLTAGE: {
-		Config.protect_under_voltage =
-		    clampf(data_to_float(&frame->data[0]), 0.0f, 52.0f);
+	/* 电压阈值限制在 16:1 分压的可测范围内。 */
+	case USB_CMD_SET_UNDER_VOLTAGE:
+		Config.protect_under_voltage = clampf(value, 0.0f, 52.0f);
 		break;
-	}
 
-	case USB_CMD_SET_OVER_VOLTAGE: {
-		Config.protect_over_voltage =
-		    clampf(data_to_float(&frame->data[0]), 0.0f, 52.0f);
+	case USB_CMD_SET_OVER_VOLTAGE:
+		Config.protect_over_voltage = clampf(value, 0.0f, 52.0f);
 		break;
-	}
 
 	case USB_CMD_GET_CONFIG:
 		vofa_request_config();
@@ -290,79 +240,42 @@ void USB_parse_frame(UsbFrame *frame)
 		vofa_request_statusword();
 		break;
 
-	/* 波形按需上传: 掩码直接按 4 字节原样解释 (不能用 float 转换,
-	 * 0xFFFFFFFF 会被解析成 NaN, 转 uint32 是未定义行为) */
-	case USB_CMD_VOFA_MASK_LO: {
-		uint32_t bits;
-
-		memcpy(&bits, frame->data, sizeof(bits));
-		vofa_set_channel_mask(0U, bits);
-		break;
-	}
-	case USB_CMD_VOFA_MASK_HI: {
-		uint32_t bits;
-
-		memcpy(&bits, frame->data, sizeof(bits));
-		vofa_set_channel_mask(1U, bits);
-		break;
-	}
 	case USB_CMD_VOFA_MASK_RESET:
 		vofa_reset_channel_mask();
 		break;
 
-	case USB_CMD_SET_VSRC: {
-		float v = data_to_float(&frame->data[0]);
-
-		if (!isfinite(v))
-			break;
-		foc_set_vsrc_measured(v > 0.5f ? 1U : 0U);
+	case USB_CMD_SET_VSRC:
+		foc_set_vsrc_measured(value > 0.5f ? 1U : 0U);
 		break;
-	}
 
-	case USB_CMD_SET_VSRC_TAU: {
-		float v = data_to_float(&frame->data[0]);
-
-		if (!isfinite(v))
-			break;
-		foc_set_vsrc_tau(v * 1e-3f); /* 上传单位 ms, 内部存秒 */
+	case USB_CMD_SET_VSRC_TAU:
+		foc_set_vsrc_tau(value * 1e-3f); /* 上传单位 ms, 内部存秒 */
 		break;
-	}
 
-	case USB_CMD_SET_FLUX_LINKAGE: {
-		float v = data_to_float(&frame->data[0]);
-
-		if (!isfinite(v))
-			break;
-		(void)foc_set_flux_linkage(v * 1e-3f); /* 上传单位 mWb */
+	case USB_CMD_SET_FLUX_LINKAGE:
+		(void)foc_set_flux_linkage(value * 1e-3f); /* 上传单位 mWb */
 		break;
-	}
 
-	case USB_CMD_SET_DEAD_NS: {
-		float v = data_to_float(&frame->data[0]);
-
-		if (!isfinite(v))
-			break;
-		foc_set_dead_comp_ns(v);
+	case USB_CMD_SET_DEAD_NS:
+		foc_set_dead_comp_ns(value);
 		break;
-	}
 
 	case USB_CMD_SET_CURRENT_LIMIT: {
-		float v = data_to_float(&frame->data[0]);
 		float hi = Config.protect_over_current * CURRENT_LIMIT_PHASE_RATIO;
 
 		if (hi < CURRENT_LIMIT_MIN_A)
 			break;
-		Config.current_limit = clampf(v, CURRENT_LIMIT_MIN_A, hi);
+		Config.current_limit = clampf(value, CURRENT_LIMIT_MIN_A, hi);
 		break;
 	}
 
 	case USB_CMD_SET_IBUS_OC:
-		Config.protect_i_bus_max = clampf(data_to_float(&frame->data[0]),
+		Config.protect_i_bus_max = clampf(value,
 			IBUS_OC_MIN_A, CURRENT_PROTECTION_MAX_A);
 		break;
 
 	case USB_CMD_SET_PHASE_OC: {
-		float limit = clampf(data_to_float(&frame->data[0]),
+		float limit = clampf(value,
 			PHASE_OC_MIN_A, CURRENT_PROTECTION_MAX_A);
 
 		/* 降低相过流阈值时先收紧电流给定，保留过流余量。 */
@@ -380,33 +293,21 @@ void USB_parse_frame(UsbFrame *frame)
 		vofa_request_trace();
 		break;
 
-	case USB_CMD_SL_OPENLOOP: {
-		float v = data_to_float(&frame->data[0]);
-
-		if (!isfinite(v))
-			break;
-		foc_sensorless_set_openloop_ticks(v);
+	case USB_CMD_SL_OPENLOOP:
+		foc_sensorless_set_openloop_ticks(value);
 		break;
-	}
 
-	case USB_CMD_SL_OPENLOOP_IQ: {
-		float v = data_to_float(&frame->data[0]);
-
-		if (!isfinite(v))
-			break;
-		foc_sensorless_set_openloop_iq(v);
+	case USB_CMD_SL_OPENLOOP_IQ:
+		foc_sensorless_set_openloop_iq(value);
 		break;
-	}
 
 	// A/B 调试开关: 本函数在 USB 中断里跑, 不打 printf
 	case USB_CMD_SET_ANTICOG:
-		Config.anticogging_enable =
-		    (data_to_float(&frame->data[0]) > 0.5f) ? 1 : 0;
+		Config.anticogging_enable = value > 0.5f;
 		break;
 
 	case USB_CMD_SET_FRICTION_FF:
-		CONTROLLER_set_friction_ff(
-		    (data_to_float(&frame->data[0]) > 0.5f) ? 1U : 0U);
+		CONTROLLER_set_friction_ff(value > 0.5f);
 		break;
 
 	case USB_CMD_DUMP_COGGING:

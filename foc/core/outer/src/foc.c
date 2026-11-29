@@ -1022,6 +1022,7 @@ void foc_update_voltages(void)
 		float ibus =
 		    ((float)ibus_raw - FOC.Ibus_midpoint) * FOC_IBUS_SCALE;
 		UTILS_LP_FAST(FOC.Ibus_filt, ibus, 0.1f);
+		FOC.adc_ibus_frames++;
 	} else {
 		FOC.adc_ibus_missed++;
 	}
@@ -2150,6 +2151,7 @@ void foc_init(void)
 	FOC.adc_current_missed = 0U;
 	FOC.adc_voltage_frames = 0U;
 	FOC.adc_voltage_missed = 0U;
+	FOC.adc_ibus_frames = 0U;
 	FOC.adc_ibus_missed = 0U;
 	adc1_init();
 	if (!foc_adc_midpoint()) {

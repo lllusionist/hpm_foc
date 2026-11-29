@@ -109,7 +109,10 @@ class SerialIO:
 
     # ---------- 发送 ----------
     def send(self, cid, val=None):
-        frame = pack_cmd(cid, val)
+        try:
+            frame = pack_cmd(cid, val)
+        except (TypeError, ValueError, OverflowError):
+            return False
         return self.write(frame)
 
     def write(self, data):

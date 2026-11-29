@@ -106,68 +106,54 @@ const struct usb_descriptor cdc_descriptor = {
     .string_descriptor_callback = string_descriptor_callback,
 };
 
-USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t read_buffer[2][512];
-USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t write_buffer[2048];
-volatile uint8_t read_buffer_index;
-volatile bool dtr_enable;
-volatile bool ep_tx_busy_flag;
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t read_buffer[2][512];
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t write_buffer[2048];
+static uint8_t read_buffer_index;
+static volatile bool ep_tx_busy_flag;
 static uint8_t cdc_busid;
+static usb_frame_reader_t command_reader;
 
 static void usbd_event_handler(uint8_t busid, uint8_t event)
 {
-    switch (event) {
-    case USBD_EVENT_RESET:
-        break;
-    case USBD_EVENT_CONNECTED:
-        break;
-    case USBD_EVENT_DISCONNECTED:
-        break;
-    case USBD_EVENT_RESUME:
-        break;
-    case USBD_EVENT_SUSPEND:
-        break;
-    case USBD_EVENT_CONFIGURED:
-        /* setup first out ep read transfer */
-        read_buffer_index = 0;
-        usbd_ep_start_read(busid, CDC_OUT_EP, &read_buffer[0][0], usbd_get_ep_mps(busid, CDC_OUT_EP));
-        break;
-    case USBD_EVENT_SET_REMOTE_WAKEUP:
-        break;
-    case USBD_EVENT_CLR_REMOTE_WAKEUP:
-        break;
-
-    default:
-        break;
-    }
+	switch (event) {
+	case USBD_EVENT_RESET:
+	case USBD_EVENT_DISCONNECTED:
+		/* 拔线或复位可以取消发送而不触发完成回调。 */
+		command_reader.used = 0U;
+		ep_tx_busy_flag = false;
+		break;
+	case USBD_EVENT_CONFIGURED:
+		command_reader.used = 0U;
+		ep_tx_busy_flag = false;
+		read_buffer_index = 0U;
+		usbd_ep_start_read(busid, CDC_OUT_EP, read_buffer[0],
+				   usbd_get_ep_mps(busid, CDC_OUT_EP));
+		break;
+	default:
+		break;
+	}
 }
 
 void usbd_cdc_acm_bulk_out(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
-    uint8_t index = read_buffer_index;
+	uint8_t index = read_buffer_index;
 
-    read_buffer_index = (index == 0) ? 1 : 0;
-
-    /* Parse received data into 5-byte UsbFrame packets and dispatch */
-    uint8_t *data = &read_buffer[index][0];
-    uint32_t frame_count = nbytes / 5;
-    for (uint32_t i = 0; i < frame_count; i++) {
-        UsbFrame frame;
-        frame.id = data[i * 5];
-        memcpy(frame.data, &data[i * 5 + 1], 4);
-        USB_parse_frame(&frame);
-    }
-
-    usbd_ep_start_read(busid, ep, &read_buffer[read_buffer_index][0], usbd_get_ep_mps(busid, ep));
+	read_buffer_index = index ^ 1U;
+	usb_frame_receive(&command_reader, read_buffer[index], nbytes,
+			  USB_parse_frame);
+	usbd_ep_start_read(busid, ep, read_buffer[read_buffer_index],
+			   usbd_get_ep_mps(busid, ep));
 }
 
 void usbd_cdc_acm_bulk_in(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
-    if ((nbytes % usbd_get_ep_mps(busid, ep)) == 0 && nbytes) {
-        /* send zlp */
-        usbd_ep_start_write(busid, ep, NULL, 0);
-    } else {
-        ep_tx_busy_flag = false;
-    }
+	uint16_t packet_size = usbd_get_ep_mps(busid, ep);
+
+	/* 整包需要 ZLP，提交失败时释放忙标志以便后续重试。 */
+	if (nbytes && packet_size && nbytes % packet_size == 0U &&
+	    usbd_ep_start_write(busid, ep, NULL, 0) == 0)
+		return;
+	ep_tx_busy_flag = false;
 }
 
 /*!< endpoint call back */
@@ -199,12 +185,11 @@ void cdc_acm_init(uint8_t busid, uint32_t reg_base)
 
 void usbd_cdc_acm_set_dtr(uint8_t busid, uint8_t intf, bool dtr)
 {
-    (void)busid;
-    (void)intf;
+	(void)busid;
+	(void)intf;
 
-    if (dtr) {
-        dtr_enable = 1;
-    }
+	if (!dtr)
+		command_reader.used = 0U;
 }
 
 bool cdc_acm_transmit(const uint8_t *buf, uint16_t len)

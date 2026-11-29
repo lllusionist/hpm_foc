@@ -51,6 +51,14 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("d[21] = FOC.Ibus_filt", (ROOT / "core/outer/src/vofa.c").read_text(encoding="utf-8"))
         self.assertIn("FOC.adc_ibus_missed >= 3U", TASK)
 
+    def test_bus_overcurrent_only_advances_on_a_new_current_sample(self):
+        update = FOC.split("void foc_update_voltages(void)", 1)[1]
+        good_ibus, _ = update.split("FOC.adc_ibus_missed++;", 1)
+        self.assertIn("FOC.adc_ibus_frames++;", good_ibus)
+        self.assertIn("FOC.adc_ibus_frames != last_ibus_frames", TASK)
+        self.assertRegex(TASK, r"if \(new_ibus_sample && \(\+\+ibus_new_cnt >= 3U\)\)"
+                               r"\s+faults \|= FOC_FAULT_IBUS_OC;")
+
     def test_sampling_failure_cannot_arm_or_run_indefinitely(self):
         self.assertRegex(FOC, r"bool\s+foc_adc_midpoint\s*\(")
         arm = FOC.split("void foc_arm(void)", 1)[1].split("\n}", 1)[0]
@@ -279,7 +287,7 @@ class AdcContractTests(unittest.TestCase):
 
         usb_h = (ROOT / "core/outer/inc/usb_driver.h").read_text(encoding="utf-8")
         self.assertIn("#define USB_CMD_SET_VSRC_TAU 0x68", usb_h)
-        self.assertIn("foc_set_vsrc_tau(v * 1e-3f);", USB)
+        self.assertIn("foc_set_vsrc_tau(value * 1e-3f);", USB)
 
     def test_online_tunables_avoid_reflash(self):
         """台架要调的参数都得能在线改, 否则每改一次就多烧一轮固件。"""
@@ -365,7 +373,7 @@ class AdcContractTests(unittest.TestCase):
         )[0]
         self.assertIn("#define CURRENT_LIMIT_PHASE_RATIO 0.9f", USB)
         self.assertIn("Config.protect_over_current * CURRENT_LIMIT_PHASE_RATIO", branch)
-        self.assertIn("Config.current_limit = clampf(v, CURRENT_LIMIT_MIN_A, hi);", branch)
+        self.assertIn("clampf(value, CURRENT_LIMIT_MIN_A, hi)", branch)
         self.assertNotIn("protect_over_current =", branch)
         phase = USB.split("case USB_CMD_SET_PHASE_OC:", 1)[1].split("case ", 1)[0]
         self.assertIn("limit * CURRENT_LIMIT_PHASE_RATIO", phase)

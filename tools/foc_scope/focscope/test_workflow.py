@@ -401,9 +401,12 @@ class NfoTestDialog(QDialog):
         encoder_phase_index = index_of("phase")
         if valid_index is None or error_index is None or recorder.count == 0:
             return ""
-        def metrics(start_seconds, end_seconds):
+
+        def metrics(start_seconds, end_seconds=None):
             start = max(0, int(start_seconds * recorder.fs))
-            end = min(recorder.count, int(end_seconds * recorder.fs))
+            end = recorder.count
+            if end_seconds is not None:
+                end = min(end, int(end_seconds * recorder.fs))
             if end <= start:
                 return None
             valid = recorder.bufs[valid_index][start:end]
@@ -422,7 +425,7 @@ class NfoTestDialog(QDialog):
             raw_maximum = max(raw_errors) if raw_errors else float("nan")
             return fraction, maximum, raw_maximum
 
-        overall = metrics(0.0, recorder.duration())
+        overall = metrics(0.0)
         if overall is None:
             return ""
         lines = ["全程 NFO有效 %.1f%%，PLL角差峰值 %.3f rad，NLFO原始角差峰值 %.3f rad" % overall]
@@ -440,7 +443,7 @@ class NfoTestDialog(QDialog):
                 continue
             end = (velocity_events[index + 1][0]
                    if index + 1 < len(velocity_events)
-                   else recorder.duration())
+                   else None)
             values = metrics(start, end)
             if values is not None:
                 direction = "正向" if target > 0 else "反向"

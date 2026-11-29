@@ -2,10 +2,14 @@
 import unittest
 
 from focscope.channels import ChannelModel, NCH, CHANNELS, FAULT_TEXT
-from focscope.fwconfig import _parse_faults
+from focscope.fwconfig import _parse_faults, _parse_fs
 
 
 class TestChannelModel(unittest.TestCase):
+    def test_reads_telemetry_sample_rate_before_legacy_comments(self):
+        source = "/* 5 kHz / division */\n#define VOFA_SAMPLE_RATE_HZ (200U)\n"
+        self.assertEqual(_parse_fs(source, ""), 200.0)
+
     def test_default_visibility(self):
         m = ChannelModel()
         self.assertFalse(m.shown[0])

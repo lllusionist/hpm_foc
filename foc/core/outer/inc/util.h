@@ -61,16 +61,4 @@ float cos_f32(float x);
  * 链接时会报 "multiply defined global symbol crc32"。改名避免冲突。 */
 uint32_t util_crc32(const uint8_t *data, uint32_t size);
 
-int uint32_to_data(uint32_t val, uint8_t *data);
-int int32_to_data(int32_t val, uint8_t *data);
-int uint16_to_data(uint16_t val, uint8_t *data);
-int int16_to_data(int16_t val, uint8_t *data);
-int float_to_data(float val, uint8_t *data);
-
-uint32_t data_to_uint32(uint8_t *data);
-int32_t data_to_int32(uint8_t *data);
-uint16_t data_to_uint16(uint8_t *data);
-int16_t data_to_int16(uint8_t *data);
-float data_to_float(uint8_t *data);
-
 #endif

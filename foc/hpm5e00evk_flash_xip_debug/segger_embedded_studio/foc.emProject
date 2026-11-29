@@ -147,6 +147,7 @@
       <file file_name="../../core/outer/src/encoder.c" />
       <file file_name="../../core/outer/src/flash.c" />
       <file file_name="../../core/outer/src/usb_driver.c" />
+      <file file_name="../../core/outer/src/usb_protocol.c" />
             <file file_name="../../core/outer/src/util.c" />
             <file file_name="../../core/outer/src/vofa.c" />
           </folder>

@@ -1,8 +1,9 @@
 #ifndef __USB_DRIVER_H__
 #define __USB_DRIVER_H__
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
-#include "foc.h"
 
 #define USB_CMD_RESET_ALL_CONFIG 0x3B
 #define USB_CMD_SAVE_CONFIG 0x3F
@@ -106,11 +107,24 @@
 #define USB_CMD_STEP_TEST 0x60
 #define USB_CMD_STEP_BASE 0x61 // float: 阶跃偏置电流 A (小信号测试用)
 
+#define USB_FRAME_PAYLOAD_SIZE 4U
+#define USB_FRAME_SIZE (1U + USB_FRAME_PAYLOAD_SIZE)
+
 typedef struct {
 	uint8_t id;
-	uint8_t data[4];
+	uint8_t data[USB_FRAME_PAYLOAD_SIZE];
 } UsbFrame;
 
-void USB_parse_frame(UsbFrame *frame);
+typedef struct {
+	uint8_t bytes[USB_FRAME_SIZE];
+	uint8_t used;
+} usb_frame_reader_t;
+
+void usb_frame_receive(usb_frame_reader_t *reader, const uint8_t *data,
+		       size_t len, void (*dispatch)(const UsbFrame *));
+uint32_t usb_frame_payload(const UsbFrame *frame);
+bool usb_frame_float(const UsbFrame *frame, float *value);
+
+void USB_parse_frame(const UsbFrame *frame);
 
 #endif

@@ -26,6 +26,7 @@ uint8_t flash_init(void)
 	xpi_nor_config_option_t option;
 	uint32_t flash_size;
 
+	s_inited = false;
 	option.header.U = FLASH_XPI_OPT_HDR;
 	option.option0.U = FLASH_XPI_OPT_OPT0;
 	option.option1.U = FLASH_XPI_OPT_OPT1;
@@ -36,12 +37,20 @@ uint8_t flash_init(void)
 		return 1;
 	}
 
-	rom_xpi_nor_get_property(FLASH_XPI_BASE, &s_nor_config,
-				 xpi_nor_property_total_size, &flash_size);
-	rom_xpi_nor_get_property(FLASH_XPI_BASE, &s_nor_config,
-				 xpi_nor_property_sector_size, &s_sector_size);
-	rom_xpi_nor_get_property(FLASH_XPI_BASE, &s_nor_config,
-				 xpi_nor_property_page_size, &s_page_size);
+	if (rom_xpi_nor_get_property(FLASH_XPI_BASE, &s_nor_config,
+				     xpi_nor_property_total_size,
+				     &flash_size) != status_success ||
+	    rom_xpi_nor_get_property(FLASH_XPI_BASE, &s_nor_config,
+				     xpi_nor_property_sector_size,
+				     &s_sector_size) != status_success ||
+	    rom_xpi_nor_get_property(FLASH_XPI_BASE, &s_nor_config,
+				     xpi_nor_property_page_size,
+				     &s_page_size) != status_success ||
+	    s_sector_size == 0U || s_page_size == 0U ||
+	    s_page_size > s_sector_size || flash_size / s_sector_size < 2U) {
+		printf("flash: invalid geometry\n");
+		return 1;
+	}
 
 	/* A/B 两个扇区: 倒数第 2 和倒数第 1 */
 	s_cfg_addr_a = flash_size - 2U * s_sector_size;
@@ -94,8 +103,8 @@ static uint8_t write_sector(uint32_t base_addr, uint32_t generation,
 	/* 按页对齐 */
 	uint32_t prog_size = (total + s_page_size - 1U) / s_page_size *
 			     s_page_size;
-	if (prog_size > sizeof(buf))
-		prog_size = sizeof(buf);
+	if (prog_size > sizeof(buf) || prog_size > s_sector_size)
+		return 1;
 
 	/* 组装: header + data; header 里存载荷 CRC */
 	flash_cfg_header_t hdr = {
@@ -124,7 +133,7 @@ static uint8_t write_sector(uint32_t base_addr, uint32_t generation,
 
 uint8_t flash_write_config(const void *data, uint32_t size)
 {
-	if (!s_inited || (size > FLASH_CFG_BUF_SIZE) ||
+	if (!s_inited || data == NULL || (size > FLASH_CFG_BUF_SIZE) ||
 	    (size + sizeof(flash_cfg_header_t) > s_sector_size))
 		return 1;
 
@@ -151,9 +160,9 @@ uint8_t flash_write_config(const void *data, uint32_t size)
 
 uint8_t flash_read_config(void *data, uint32_t size)
 {
-	if (!s_inited || (size > FLASH_CFG_BUF_SIZE) ||
+	if (!s_inited || data == NULL || (size > FLASH_CFG_BUF_SIZE) ||
 	    (size + sizeof(flash_cfg_header_t) > s_sector_size) ||
-	    (((uint32_t)data & 0x3U) != 0U))
+	    (((uintptr_t)data & 0x3U) != 0U))
 		return 1;
 
 	/* 两个扇区都读, 取 generation 大且载荷 CRC 有效的那份.

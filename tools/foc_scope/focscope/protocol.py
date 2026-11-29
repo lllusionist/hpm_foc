@@ -15,7 +15,7 @@ CMD = {
     "calib": 0x27, "anticog": 0x28, "heartbeat": 0x29,
     "set_anticog": 0x2A, "set_ff": 0x2B, "anticog_sweep": 0x2E,
     "sensorless_start": 0x30,
-           "dump_cog": 0x2C, "home": 0x2D, "save": 0x3F, "reset": 0x3B,
+    "dump_cog": 0x2C, "home": 0x2D, "save": 0x3F, "reset": 0x3B,
     "getcfg": 0x3E,
     "get_status": 0x62,
     "vofa_mask_reset": 0x66,
@@ -45,7 +45,10 @@ def pack_cmd(cid, val=None):
     b = bytearray(5)
     b[0] = cid & 0xFF
     if val is not None:
-        b[1:5] = struct.pack("<f", float(val))
+        value = float(val)
+        if not -FLOAT32_MAX <= value <= FLOAT32_MAX:
+            raise ValueError("command value must be a finite float32")
+        struct.pack_into("<f", b, 1, value)
     return bytes(b)
 
 

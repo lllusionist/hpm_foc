@@ -33,7 +33,7 @@ EDGE = 5
 _FW = _load_fw()
 _CUR_LIM = _FW.get_float("current_limit", 8.0)
 _VEL_LIM = _FW.get_float("velocity_limit", 30.0)
-DEFAULT_FS = _FW.fs or 5000.0
+DEFAULT_FS = _FW.fs or 200.0
 PHASE_OC_ISR = _FW.fault_code("PHASE_OC_ISR", 1 << 5)
 NFO_MODE = len(MODES)
 NFO_CURRENT_MODE = NFO_MODE + 1
@@ -68,13 +68,21 @@ class MainWindow(QWidget):
         self.model.load_cfg(self.cfg.get("channels"))
         self.max_span = float(self.cfg.get("max_span", 10.0))
         self.cache_span = float(self.cfg.get("cache_span", 60.0))
-        self.fs = float(self.cfg.get("fs", DEFAULT_FS))
+        try:
+            self.fs = float(self.cfg.get("fs", DEFAULT_FS))
+        except (ValueError, TypeError):
+            self.fs = DEFAULT_FS
+        if not math.isfinite(self.fs) or self.fs <= 0:
+            self.fs = DEFAULT_FS
+        self._live_fs = self.fs
+        self._replaying = False
         self.store = DataStore(self.fs, self.max_span, self.cache_span)
         self.recorder = Recorder(self.fs)
         self.record_max_sec = float(self.cfg.get("record_max_sec", 120.0))
         self.io = SerialIO()
         self._enable_requested = False
         self._mode = None
+        self._target_defs = TARGET_DEFS.copy()
         self._cur_lim = float(self.cfg.get("cur_limit", _CUR_LIM))
         self._vel_lim = float(self.cfg.get("vel_limit", _VEL_LIM))
         self._frozen = False
@@ -436,6 +444,16 @@ class MainWindow(QWidget):
             self._set_conn_ui(False)
             return
         self.demo = False
+        if self._replaying:
+            self._replaying = False
+            self.fs = self.store.fs = self._live_fs
+            self.store.max_span = self.max_span
+            self.store.cache_span = self.cache_span
+            for plot in (self.plot_top, self.plot_main):
+                plot.max_span = self.max_span
+                plot.t_span = min(plot.t_span, self.max_span)
+                plot.follow = True
+            self.clear_data()
         self._set_conn_ui(True)
         # 脚本可能留下裁剪后的波形布局。上位机使用完整通道表。
         self.send(CMD["vofa_mask_reset"])
@@ -700,8 +718,8 @@ class MainWindow(QWidget):
                 self.lbl_nfo_state.setText(f"NFO 闭环 · {speed * 60 / (math.tau * pp):.0f} rpm")
 
     def _update_target_defs(self):
-        TARGET_DEFS[0] = ("目标电流 (A)", "torque", -self._cur_lim, self._cur_lim, 0.001)
-        TARGET_DEFS[1] = ("目标速度 (rps)", "velocity", -self._vel_lim, self._vel_lim, 0.001)
+        self._target_defs[0] = ("目标电流 (A)", "torque", -self._cur_lim, self._cur_lim, 0.001)
+        self._target_defs[1] = ("目标速度 (rps)", "velocity", -self._vel_lim, self._vel_lim, 0.001)
         if self._mode is not None:
             self._apply_target(self._mode, preserve=True)
 
@@ -954,7 +972,7 @@ class MainWindow(QWidget):
             self.ent_target.setEnabled(False)
             self.btn_send_target.setEnabled(False)
             return
-        label, key, lo, hi, step = TARGET_DEFS[NFO_OP_MODES.get(mode, mode)]
+        label, key, lo, hi, step = self._target_defs[NFO_OP_MODES.get(mode, mode)]
         self._target_key = key
         self._target_step = step
         self.lbl_target.setText(label)
@@ -1119,10 +1137,11 @@ class MainWindow(QWidget):
         return {
             "生成": time.strftime("%Y-%m-%d %H:%M:%S"),
             "端口": port,
-            "采样率": "%.1f Hz" % self.recorder.fs,
-            "目标采样率": "%g Hz" % self.fs,
+            "采样率": "%g Hz" % self.recorder.fs,
+            "平均接收率": "%.1f Hz" % self.recorder.received_rate(),
             "样本数": "%d" % self.recorder.count,
-            "时长": "%.3f s" % self.recorder.duration(),
+            "时长": "%.3f s" % self.recorder.sample_duration(),
+            "录制时长": "%.3f s" % self.recorder.duration(),
             "运行模式": mode,
             "故障": "未知" if fault is None else "/".join(fault_texts(fault)),
             "读数": "Iq=%s Iq_set=%s vel=%s vel_set=%s Vbus=%s" %
@@ -1172,9 +1191,11 @@ class MainWindow(QWidget):
                 self.store.cache_span = cache
                 self.store.trim()
                 self.overview.update()
-            if fs and fs > 0:
+            if fs and math.isfinite(fs) and fs > 0:
                 self.fs = fs
                 self.store.fs = fs
+                if not self._replaying:
+                    self._live_fs = fs
             self._save_cfg_later()
 
     # ================= 分析窗口 =================
@@ -1221,6 +1242,7 @@ class MainWindow(QWidget):
             return
         self.disconnect()
         self.demo = False
+        self._replaying = True
         self.store.clear()
         for row in arr:
             self.store.append(row[1:1 + NCH])
@@ -1417,7 +1439,7 @@ class MainWindow(QWidget):
             "window": [g.x(), g.y(), g.width(), g.height()],
             "max_span": self.max_span,
             "cache_span": self.cache_span,
-            "fs": self.fs,
+            "fs": self._live_fs,
             "cur_limit": self._cur_lim,
             "vel_limit": self._vel_lim,
             "record_max_sec": self.record_max_sec,

@@ -2,7 +2,7 @@
 """波形录制: 收集全分辨率通道数据 + 命令事件, 导出为自描述 CSV.
 
 - 单线程使用 (主线程: _tick 与 send 都在 GUI 线程, 无需加锁)
-- 每个通道一个 array('f'), 时间 = 相对录制起点的秒数
+- 样本间隔由设备采样率决定，命令时间使用上位机单调时钟。
 - 命令事件与数据写在同一文件: # 注释行 (解析器可跳过)
 """
 import math
@@ -26,8 +26,10 @@ class Recorder:
 
     # ---------- 控制 ----------
     def start(self, fs=None):
-        if fs:
-            self.fs = float(fs)
+        rate = self.fs if fs is None else float(fs)
+        if not math.isfinite(rate) or rate <= 0:
+            raise ValueError("采样率必须是正的有限值")
+        self.fs = rate
         for b in self.bufs:
             del b[:]
         self.events = []
@@ -39,11 +41,8 @@ class Recorder:
     def stop(self):
         if not self.active:
             return
-        elapsed = self.duration()
+        self.elapsed = self.duration()
         self.active = False
-        self.elapsed = elapsed
-        if elapsed > 0.0 and self.count > 1:
-            self.fs = (self.count - 1) / elapsed
 
     def is_active(self):
         return self.active
@@ -55,10 +54,12 @@ class Recorder:
             return self.elapsed
         return self.count / self.fs if self.fs > 0 else 0.0
 
-    def _now(self):
-        if self.start_monotonic is None:
-            return 0.0
-        return max(0.0, time.monotonic() - self.start_monotonic)
+    def received_rate(self):
+        elapsed = self.duration()
+        return max(0, self.count - 1) / elapsed if elapsed > 0 else 0.0
+
+    def sample_duration(self):
+        return max(0, self.count - 1) / self.fs
 
     # ---------- 写入 ----------
     def append(self, vals):
@@ -81,7 +82,7 @@ class Recorder:
         text = name if value is None else "%s=%s" % (name, value)
         if self.events and self.events[-1][2] == text:
             return
-        self.events.append((self._now(), name, text))
+        self.events.append((self.duration(), name, text))
 
 
 def default_dir():

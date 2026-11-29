@@ -131,6 +131,7 @@ typedef struct {
 	volatile uint32_t adc_current_missed;
 	volatile uint32_t adc_voltage_frames;
 	volatile uint32_t adc_voltage_missed;
+	volatile uint32_t adc_ibus_frames;
 	volatile uint32_t adc_ibus_missed;
 
 	volatile float Ia;

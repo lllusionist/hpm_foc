@@ -15,13 +15,8 @@
 
 #define MAX_BUFFER_SIZE 1024
 
-/* 波形采样率固定 5kHz, 分频由载波频率自动派生 (40k/8, 20k/4).
- * 手写 decim 时改 PWM 频率很容易忘记同步, 会变成 10kHz 把 USB CDC 打爆 */
-/* 遥测速率: 44 通道 x 4 B x 5 kHz = 880 kB/s, 已超过 USB FS CDC 的可持续
- * 带宽, 实测会中途断流 (2026-11-25: 42 通道 5 kHz 时帧率掉到 284 fps,
- * 台架监控中断)。降到 2 kHz 后为 352 kB/s, 留足余量。 */
-/* 200Hz。注意 USB CDC 的瓶颈是帧率 (~250fps), 再提高采样率也上不去;
- * 要看 112~168Hz 的电频率波形必须降转速 (3rps=42Hz) 让信号落进 Nyquist。 */
+/* 普通波形限制帧率以匹配 USB CDC 吞吐量。分频由 PWM 频率派生，
+ * 避免更改 PWM 时同时改变上位机的采样间隔。 */
 #define VOFA_SAMPLE_RATE_HZ (200U)
 #define VOFA_SAMPLE_DECIM (PWM_FREQ_HZ / VOFA_SAMPLE_RATE_HZ)
 

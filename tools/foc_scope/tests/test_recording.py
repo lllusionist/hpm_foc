@@ -13,7 +13,7 @@ from focscope.recorder import Recorder, write_csv
 
 
 class TestRecorderClock(unittest.TestCase):
-    def test_recording_uses_elapsed_time_for_events_and_sample_rate(self):
+    def test_recording_preserves_sample_rate_despite_receipt_delay(self):
         clock = [100.0]
         with patch("focscope.recorder.time.monotonic",
                    side_effect=lambda: clock[0]):
@@ -29,7 +29,9 @@ class TestRecorderClock(unittest.TestCase):
             recorder.stop()
 
             self.assertAlmostEqual(recorder.duration(), 18.0)
-            self.assertAlmostEqual(recorder.fs, 1.0 / 18.0)
+            self.assertEqual(recorder.fs, 5000.0)
+            self.assertAlmostEqual(recorder.received_rate(), 1.0 / 18.0)
+            self.assertAlmostEqual(recorder.sample_duration(), 0.0002)
             self.assertAlmostEqual(recorder.events[0][0], 8.0)
             self.assertAlmostEqual(recorder.events[1][0], 16.0)
 
@@ -39,7 +41,7 @@ class TestRecorderClock(unittest.TestCase):
                 csv_text = path.read_text(encoding="utf-8-sig")
                 self.assertIn("t=+8.000 velocity=1.0", csv_text)
                 self.assertIn("t=+16.000 velocity=-1.0", csv_text)
-                self.assertEqual(csv_text.splitlines()[-1].split(",", 1)[0], "18")
+                self.assertEqual(csv_text.splitlines()[-1].split(",", 1)[0], "0.0002")
 
 
 class TestRecording(unittest.TestCase):
@@ -48,6 +50,35 @@ class TestRecording(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication(
             ["foc-scope-test", "-platform", "offscreen"]
         )
+
+    def test_replay_clock_is_replaced_by_the_live_clock_on_reconnect(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg = folder / "scope_cfg.json"
+        cfg.write_text('{"fs": 200}', encoding="utf-8")
+        path = folder / "capture.csv"
+        path.write_text("# 采样率: 1000 Hz\nt_s,Ia\n0,1\n0.001,2\n", encoding="utf-8")
+        self.enterContext(patch.object(main_window, "CFG_PATH", cfg))
+        window = main_window.MainWindow()
+        self.addCleanup(window.close)
+        window.timer.stop()
+
+        with patch.object(main_window.QFileDialog, "getOpenFileName",
+                          return_value=(str(path), "")):
+            window.open_replay()
+        self.assertEqual(window.store.fs, 1000)
+        self.assertEqual(window.store.total, 2)
+        window.save_cfg()
+        self.assertIn('"fs": 200.0', cfg.read_text(encoding="utf-8"))
+
+        with (patch.object(main_window, "HAVE_SERIAL", True),
+              patch.object(window.left, "current_port", return_value="COM_TEST"),
+              patch.object(window.io, "open") as open_port,
+              patch.object(window.io, "send", return_value=True)):
+            window.connect()
+        open_port.assert_called_once_with("COM_TEST")
+        self.assertEqual(window.store.fs, 200)
+        self.assertEqual(window.store.total, 0)
+        self.assertTrue(window.plot_main.follow)
 
     def test_firmware_waveform_overcurrent_is_displayed_and_exported(self):
         output_dir = self.enterContext(tempfile.TemporaryDirectory())

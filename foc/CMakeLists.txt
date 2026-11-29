@@ -35,6 +35,12 @@ endif()
 set(BOARD ${LOCALIZED_BOARD})
 ### END ###
 
+# The full application exceeds ILM in the SDK's default RAM layout.
+# Preserve explicit HPM targets and the SDK's legacy CMAKE_BUILD_TYPE aliases.
+string(TOLOWER "${CMAKE_BUILD_TYPE}" foc_build_type)
+if(NOT HPM_BUILD_TYPE AND foc_build_type MATCHES "^(debug|release)?$")
+  set(HPM_BUILD_TYPE flash_xip)
+endif()
 
 find_package(hpm-sdk REQUIRED HINTS $ENV{HPM_SDK_BASE})
 
@@ -79,6 +85,7 @@ sdk_app_src(core/outer/src/flash.c)
 sdk_app_src(core/outer/src/util.c)
 sdk_app_src(core/outer/src/vofa.c)
 sdk_app_src(core/outer/src/usb_driver.c)
+sdk_app_src(core/outer/src/usb_protocol.c)
 
 # 只用 SES, 不生成 IAR 工程
 set(EXCLUDED_IDE_IAR 1)

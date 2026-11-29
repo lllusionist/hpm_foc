@@ -22,6 +22,10 @@ class TestFFT(unittest.TestCase):
 
 
 class TestClarkePark(unittest.TestCase):
+    def test_clarke_beta_uses_the_sampled_b_and_c_phases(self):
+        _, beta = analysis.clarke([1], [2], [3])
+        self.assertAlmostEqual(float(beta[0]), -1 / math.sqrt(3))
+
     def test_balanced(self):
         # 幅值不变的平衡三相 + 对应电角度 -> dq 常数
         amp = 2.0
@@ -40,6 +44,8 @@ class TestCsv(unittest.TestCase):
         txt = (
             "# FOC Scope 波形记录\n"
             "# 采样率: 5000 Hz\n"
+            "# 目标采样率: 200 Hz\n"
+            "# 平均接收率: 190 Hz\n"
             "# 通道: 0=A相电流(Ia/A)\n"
             "t_s,Ia,Ib,Ic\n"
             "0.000,1.0,2.0,3.0\n"

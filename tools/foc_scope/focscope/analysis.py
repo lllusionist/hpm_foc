@@ -40,12 +40,12 @@ def to_db(amp, floor=1e-6):
 
 
 def clarke(ia, ib, ic):
-    """幅值不变 Clarke: (ialpha, ibeta)."""
+    """与固件一致的 Clarke 变换。"""
     ia = np.asarray(ia, float)
     ib = np.asarray(ib, float)
     ic = np.asarray(ic, float)
     ialpha = ia
-    ibeta = (ia + 2.0 * ib) / SQRT3
+    ibeta = (ib - ic) / SQRT3
     return ialpha, ibeta
 
 
@@ -75,7 +75,7 @@ def load_csv(path):
     with open(path, "r", encoding="utf-8-sig", errors="ignore") as f:
         for line in f:
             if line.startswith("#"):
-                m = re.search(r"采样率[:：]?\s*([\d.]+)\s*Hz", line)
+                m = re.match(r"#\s*采样率[:：]?\s*([\d.]+)\s*Hz", line)
                 if m:
                     try:
                         fs = float(m.group(1))

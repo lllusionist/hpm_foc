@@ -199,22 +199,22 @@ static void exit_state(tFSMState state)
 /* 任务级母线保护，返回故障位掩码，0 = 正常（多故障可并发）。 */
 static uint32_t foc_protection_check(void)
 {
-	/* 电压去抖: 只在有新的 1kHz 电压采样 (adc_voltage_frames 自增) 时才计数 */
-	static uint32_t last_volt_frames = 0;
-	static uint32_t ov_new_cnt = 0;
-	static uint32_t uv_new_cnt = 0;
-	static uint32_t ibus_new_cnt = 0;
+	static uint32_t last_volt_frames;
+	static uint32_t last_ibus_frames;
+	static uint32_t ov_new_cnt;
+	static uint32_t uv_new_cnt;
+	static uint32_t ibus_new_cnt;
 
 	uint32_t faults = FOC_FAULT_NONE;
 	float vbus = FOC.Vbus;
 	bool new_volt_sample = (FOC.adc_voltage_frames != last_volt_frames);
+	bool new_ibus_sample = (FOC.adc_ibus_frames != last_ibus_frames);
 
-	if (new_volt_sample)
-		last_volt_frames = FOC.adc_voltage_frames;
-
-	/* 母线电流保护: 滤波值 + 新采样去抖 */
+	last_volt_frames = FOC.adc_voltage_frames;
+	last_ibus_frames = FOC.adc_ibus_frames;
+	/* 电流和电压使用独立 ADC 队列，只累计新的电流样本。 */
 	if (FOC.Ibus_filt > Config.protect_i_bus_max) {
-		if (new_volt_sample && (++ibus_new_cnt >= 3U))
+		if (new_ibus_sample && (++ibus_new_cnt >= 3U))
 			faults |= FOC_FAULT_IBUS_OC;
 	} else {
 		ibus_new_cnt = 0;

@@ -4,7 +4,7 @@
 读取 foc/core/outer 下的:
   src/config.c  : config_init() 默认值 + config_debug_overrides() 覆盖
   inc/foc.h     : FOC_FAULT_* 故障码
-  inc/vofa.h    : VOFA_SAMPLE_DECIM / 采样率注释
+  inc/vofa.h    : VOFA_SAMPLE_RATE_HZ，兼容旧版分频宏和采样率注释
   src/foc_ctrl.c: CTRL_PERIOD 控制周期
 
 得到: 参数默认值/限幅、故障码文本、采样率. 解析失败一律回退到调用方给的默认值.
@@ -125,6 +125,10 @@ def _parse_faults(text):
 def _parse_fs(vofa_text, ctrl_text):
     fs = None
     if vofa_text:
+        rate = re.search(r"(?m)^\s*#define\s+VOFA_SAMPLE_RATE_HZ\s+\(?\s*(\d+)U?\b",
+                         vofa_text, re.IGNORECASE)
+        if rate and int(rate.group(1)) > 0:
+            return float(rate.group(1))
         m = re.search(r"(\d+(?:\.\d+)?)\s*kHz\s*/", vofa_text)
         d = re.search(r"#define\s+VOFA_SAMPLE_DECIM\s+(\d+)", vofa_text)
         if m and d:
