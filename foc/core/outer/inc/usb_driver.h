@@ -16,7 +16,7 @@
 #define USB_CMD_SET_FRICTION_FF 0x2B // float 0/1: 摩擦前馈在线开关
 #define USB_CMD_DUMP_COGGING 0x2C // 无参: 分块打印 512 点齿槽表
 #define USB_CMD_ANTICOGGING_SWEEP 0x2E // 无参: 恒速扫描法齿槽标定 (0x2D 已被 SET_HOME 占用)
-#define USB_CMD_SENSORLESS_START 0x30 // 无参: 启动无感链 (预定位 -> I-f -> NFO)
+#define USB_CMD_SENSORLESS_START 0x30 /* 静态预定位后由 NFO 闭环起转 */
 #define USB_CMD_SENSORLESS_ABORT 0x31 // 无参: 中止无感链, 角度源回到编码器
 /* 无感参数在线调整 (float, 仅在状态机 IDLE 时生效)
  * 0x32 预定位电流 A / 0x33 I-f 电流 A / 0x34 I-f 起始频率 Hz

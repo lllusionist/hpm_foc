@@ -4,18 +4,22 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* 无感启动状态机: 预定位 -> I-f 开环强拖 -> 接管判定 -> NFO 闭环.
+/* 无感状态机。直接启动在静态预定位后进入 NFO 闭环。
  *
  * 设计约束 (见 docs/FOC_ROADMAP.md 阶段 2):
  *  - 静止时反电势为零, NFO 无法凭空收敛, 所以必须先给转子一个已知角;
  *  - I-f 期间电流闭环、角度开环, 转子被"拖着"同步旋转;
- *  - 接管判据用 "NFO 角 与 I-f 强制角之差" 而不是编码器, 因为无感运行时
- *    没有角度真值可用。两者差小说明 NFO 已锁到转子磁链上。
+ *  - 接管判据使用磁链质量和 NFO/I-f 转速一致性。
+ *    I-f 强制角相对真实转子角含负载角偏移，角差只用于诊断和过渡。
  *
  * 本模块只做决策, 不做 IO: 输出控制角/电角速度/Id/Iq 给定, 由调用者喂给
  * 电流环。纯函数式, 可在宿主机上完整测试。 */
 
 #define SL_TWO_PI 6.283185307179586f
+#define SL_VELOCITY_RAMP_LIMIT_RPS_S 5.0f
+#define SL_DIRECT_RAMP_LIMIT_RPS_S 2.0f
+#define SL_NFO_GRACE_S 0.20f
+#define SL_DIRECT_START_TIMEOUT_S 1.50f
 
 typedef enum {
 	SL_IDLE = 0,	/* 未启动, 角度源仍是编码器 */
@@ -63,7 +67,7 @@ typedef struct {
 	 * 强制角+83° 附近 (实测 88°)。这个偏移是正确物理, 不是误差,
 	 * 用角度做判据会永远不成立 (2026-11-25 台架实证)。 */
 	float handover_vel_tol;
-	uint32_t handover_hold;	  /* 角差连续满足多少拍才接管 */
+	uint32_t handover_hold;	  /* 接管判据连续满足的拍数 */
 	uint32_t handover_tries;  /* 允许的接管尝试窗口数 */
 	uint32_t if_timeout_ticks; /* I-f 阶段总超时 (拍) */
 	uint32_t nfo_lost_hold;	  /* 接管后连续多少拍失效才判失锁 (去抖) */
@@ -95,6 +99,8 @@ typedef struct {
 	uint32_t tries;
 	uint32_t lost_cnt; /* 接管后连续失效拍数 */
 	uint32_t nfo_ticks; /* 接管后经过的拍数 */
+	bool direct;
+	bool acquired;
 	/* 接管瞬间的 d 轴电流基数 (A): I-f 帧的 q 轴电流换到 NFO 帧后
 	 * 落在 d 轴上, 大小 = if_current * sin(帧差)。由 sl_id_ref() 乘上
 	 * sl_id_blend() 得到实际 Id 给定。 */
@@ -113,6 +119,7 @@ bool sl_init(sl_t *sl, const sl_cfg_t *cfg);
 
 /* 从 IDLE 启动; 其它状态调用无效 (返回 false). */
 bool sl_start(sl_t *sl);
+bool sl_start_direct(sl_t *sl);
 
 /* 中止并回到 IDLE, 保留配置. */
 void sl_abort(sl_t *sl);

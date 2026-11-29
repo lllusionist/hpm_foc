@@ -270,8 +270,8 @@ void foc_disarm(void);
 void foc_init(void);
 
 /* ---- 无感启动 (sensorless) ----
- * 启动链: 预定位 -> I-f 强拖 -> NFO 接管。运行期间角度源切到 NFO, 不再依赖
- * 编码器; 编码器停更故障在运行期间被豁免 (见 foc_task.c)。
+ * 启动链: 静态预定位 -> NFO 直接闭环。正常运行的角度源为 NFO。
+ * 编码器可在换向时桥接，停更保护在无感运行期间豁免。
  * 要求: 调用前电机必须处于失能/非 RUN 状态, 由本函数内部拉起。 */
 bool foc_sensorless_start(void);
 /* 最近一次无感启动请求结果: 0=已接受, 1=未初始化, 2=已使能,
@@ -285,8 +285,10 @@ bool foc_sensorless_active(void);
 bool foc_sensorless_override_idq(void);
 /* NFO 是否已接管角度。 */
 bool foc_sensorless_nfo_active(void);
+bool foc_sensorless_nfo_acquiring(void);
 /* NFO 速度方向切换的低速过零窗口是否启用。 */
 bool foc_sensorless_reversal_active(void);
+bool foc_sensorless_reversal_uses_encoder(void);
 /* 接管后是否还处在"稳定期" (前 200ms): 此时应保持 I-f 转速、
  * 不做加速度前馈, 等观测器在 NFO 帧收敛后再加速。 */
 bool foc_sensorless_nfo_settling(void);

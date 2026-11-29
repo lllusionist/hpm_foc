@@ -73,7 +73,7 @@ void CONFIG_apply_motor_profile(int32_t profile)
 		// 极对数已知, 磁链待标定
 		Config.pole_pairs = 7;
 		Config.flux_linkage = 0.0f;
-		Config.current_limit = 15.0f;
+		Config.current_limit = 10.8f; /* 12 A 相过流门限的 90% */
 		Config.velocity_limit = 50.0f;
 		Config.protect_over_current = 12.0f;
 		Config.protect_i_bus_max = 8.0f;

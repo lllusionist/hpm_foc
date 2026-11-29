@@ -63,7 +63,7 @@ static void foc_nfo_reset(void)
 	FOC.nfo_reversal_active = 0.0f;
 }
 
-/*==================== 无感启动 (预定位 -> I-f -> NFO) ====================*/
+/*==================== 无感启动与 NFO 闭环 ====================*/
 static sl_t g_sl;
 static bool g_sl_ready;
 static volatile int32_t g_sl_start_result = -1;
@@ -74,19 +74,22 @@ static float g_nfo_target_direction;
 static volatile bool g_nfo_reversal_active;
 static uint32_t g_nfo_reversal_relock_ticks;
 static uint32_t g_nfo_reversal_ticks;
+static float g_nfo_reversal_timeout_s;
 static float g_nfo_reversal_phase;
 static volatile float g_nfo_reversal_elec_vel;
 static uint32_t g_nfo_reversal_encoder_seq;
 static uint32_t g_nfo_reversal_encoder_age;
 static bool g_nfo_reversal_encoder_seen;
+static float g_nfo_reversal_encoder_offset;
 static volatile uint8_t g_nfo_reversal_source;
 
 #define NFO_REVERSAL_RELOCK_ELECTRICAL_HZ (15.0f)
+#define NFO_REVERSAL_RELOCK_TARGET_FRACTION 0.90f
 #define NFO_REVERSAL_RELOCK_TICKS (2000U)
 #define NFO_REVERSAL_PHASE_RELOCK_RAD (0.5235988f)
-#define NFO_REVERSAL_ACCEL_RPS_S (5.0f)
 #define NFO_REVERSAL_MIN_PHASE_DOT (0.5f)
-#define NFO_REVERSAL_MAX_TICKS (40000U)
+#define NFO_REVERSAL_MIN_TIMEOUT_S 2.0f
+#define NFO_REVERSAL_TIMEOUT_MARGIN_S 0.50f
 #define NFO_REVERSAL_ENCODER_MAX_AGE_TICKS (40U)
 
 /* 接管后"电流开环"段。
@@ -137,6 +140,9 @@ static void foc_sl_ensure_init(void)
 
 bool foc_sensorless_start(void)
 {
+	tControlMode mode = Controller.op_mode_pending ?
+		Controller.op_mode_req : (tControlMode)Controller.ctrl_mode;
+
 	g_sl_start_result = -1;
 	foc_sl_ensure_init();
 	if (!g_sl_ready) {
@@ -157,17 +163,22 @@ bool foc_sensorless_start(void)
 		return false;
 	}
 
-	if (!sl_start(&g_sl)) {
+	if (!foc_sensorless_mode_allowed(mode)) {
+		g_sl_start_result = 4;
+		return false;
+	}
+
+	if (!sl_start_direct(&g_sl)) {
 		g_sl_start_result = 3;
 		return false;
 	}
 
-	/* 用预定位角重新播种 NFO: 之后整个 I-f 阶段都在喂它, 接管时已收敛 */
 	foc_nfo_reset();
 	FOC.current_ctrl_integral_d = 0.0f;
 	FOC.current_ctrl_integral_q = 0.0f;
 	Controller.vel_integrator = 0.0f;
 	Controller.cur_setpoint = 0.0f;
+	g_nfo_speed_filt = 0.0f;
 	g_nfo_target_direction = 0.0f;
 	g_nfo_reversal_active = false;
 	g_nfo_reversal_relock_ticks = 0U;
@@ -177,6 +188,7 @@ bool foc_sensorless_start(void)
 	g_nfo_reversal_encoder_seq = encoder.phase_seq;
 	g_nfo_reversal_encoder_age = UINT32_MAX;
 	g_nfo_reversal_encoder_seen = false;
+	g_nfo_reversal_encoder_offset = 0.0f;
 	g_nfo_reversal_source = 0U;
 
 	FOC.sl_state = (float)g_sl.state;
@@ -245,9 +257,19 @@ bool foc_sensorless_nfo_active(void)
 	return g_sl_ready && (g_sl.state == SL_NFO);
 }
 
+bool foc_sensorless_nfo_acquiring(void)
+{
+	return foc_sensorless_nfo_active() && g_sl.direct && !g_sl.acquired;
+}
+
 bool foc_sensorless_reversal_active(void)
 {
 	return g_nfo_reversal_active;
+}
+
+bool foc_sensorless_reversal_uses_encoder(void)
+{
+	return g_nfo_reversal_source == 1U;
 }
 
 float foc_sensorless_iq_hold(void)
@@ -264,8 +286,9 @@ bool foc_sensorless_nfo_settling(void)
 	/* 4000 拍 @20kHz = 200ms。接管瞬间参考系刚切到 NFO 帧, 观测器需要
 	 * 时间在新帧收敛; 这段时间若立刻按目标加速度出力 (实测 Iq 冲到
 	 * 5.4A), 观测器会被扰动到失锁。 */
-	return g_sl_ready && (g_sl.state == SL_NFO) &&
-	       (g_sl.nfo_ticks < 4000U);
+	return g_sl_ready && !g_sl.direct && (g_sl.state == SL_NFO) &&
+	       ((float)g_sl.nfo_ticks * CURRENT_MEASURE_PERIOD <
+		SL_NFO_GRACE_S);
 }
 
 float foc_sensorless_id_cmd(void)
@@ -408,6 +431,8 @@ bool foc_sensorless_set_param(uint8_t id, float value)
 		cfg.handover_vel_tol = value;
 		break;
 	case 6:
+		if (value < 1.0f || value >= 4294967296.0f)
+			return false;
 		cfg.if_timeout_ticks = (uint32_t)value;
 		break;
 	case 7:
@@ -498,11 +523,33 @@ static bool foc_nfo_lockable(void)
 
 static float wrap_pi_fast(float x);
 
+static float foc_nfo_reversal_timeout(float speed, float relock_hz)
+{
+	float relock_rps = relock_hz / (float)Config.pole_pairs;
+	float ramp = fminf(fabsf(Config.velocity_ramp_rate),
+			   SL_VELOCITY_RAMP_LIMIT_RPS_S);
+	float settle = SL_NFO_GRACE_S +
+		       NFO_REVERSAL_RELOCK_TICKS * CURRENT_MEASURE_PERIOD;
+	float travel;
+
+	if (!(ramp > 0.0f))
+		return NFO_REVERSAL_MIN_TIMEOUT_S;
+	travel = (fabsf(speed) + relock_rps) / ramp;
+
+	return fmaxf(NFO_REVERSAL_MIN_TIMEOUT_S,
+		     travel + settle + NFO_REVERSAL_TIMEOUT_MARGIN_S);
+}
+
 static void foc_nfo_update_reversal_state(float observed_phase)
 {
 	float target = Controller.input_velocity;
 	float bridge_target = Controller.vel_setpoint;
 	float relock_speed = nfo_observer.lock_speed;
+	float target_hz = fabsf(target) * (float)Config.pole_pairs;
+	float relock_hz = CLAMP(target_hz * NFO_REVERSAL_RELOCK_TARGET_FRACTION,
+				NFO_PLL_MIN_ELECTRICAL_HZ,
+				NFO_REVERSAL_RELOCK_ELECTRICAL_HZ);
+
 	if (!isfinite(bridge_target))
 		bridge_target = target;
 	if (!g_nfo_reversal_encoder_seen) {
@@ -525,6 +572,9 @@ static void foc_nfo_update_reversal_state(float observed_phase)
 			g_nfo_reversal_active = true;
 			g_nfo_reversal_relock_ticks = 0U;
 			g_nfo_reversal_ticks = 0U;
+			g_nfo_reversal_timeout_s =
+				foc_nfo_reversal_timeout(bridge_target,
+							 relock_hz);
 			g_nfo_reversal_phase = g_sl.angle;
 			g_nfo_reversal_elec_vel = isfinite(g_nfo_speed_filt) ?
 				g_nfo_speed_filt : relock_speed;
@@ -535,9 +585,8 @@ static void foc_nfo_update_reversal_state(float observed_phase)
 	if (!g_nfo_reversal_active)
 		return;
 
-	if (g_nfo_reversal_ticks < NFO_REVERSAL_MAX_TICKS)
-		g_nfo_reversal_ticks++;
-	else {
+	if (++g_nfo_reversal_ticks * CURRENT_MEASURE_PERIOD >=
+	    g_nfo_reversal_timeout_s) {
 		g_nfo_reversal_active = false;
 		g_sl.state = SL_ABORTED;
 		g_sl.status = SL_ERR_NFO_LOST;
@@ -562,6 +611,16 @@ static void foc_nfo_update_reversal_state(float observed_phase)
 			encoder_phase -= M_2PI;
 		while (encoder_phase < 0.0f)
 			encoder_phase += M_2PI;
+		/* 首次使用编码器时对齐当前控制角，过零期间沿用该偏置。 */
+		if (g_nfo_reversal_source != 1U) {
+			g_nfo_reversal_encoder_offset =
+				wrap_pi_fast(g_sl.angle - encoder_phase);
+		}
+		encoder_phase += g_nfo_reversal_encoder_offset;
+		if (encoder_phase >= M_2PI)
+			encoder_phase -= M_2PI;
+		else if (encoder_phase < 0.0f)
+			encoder_phase += M_2PI;
 		g_nfo_reversal_phase = encoder_phase;
 		g_nfo_reversal_elec_vel = encoder.phase_vel;
 		g_nfo_reversal_source = 1U;
@@ -578,7 +637,8 @@ static void foc_nfo_update_reversal_state(float observed_phase)
 			float pole_pairs = (float)Config.pole_pairs;
 			float target_elec_vel = M_2PI * pole_pairs * bridge_target;
 			float max_elec_step = M_2PI * pole_pairs *
-				NFO_REVERSAL_ACCEL_RPS_S * CURRENT_MEASURE_PERIOD;
+				SL_VELOCITY_RAMP_LIMIT_RPS_S *
+				CURRENT_MEASURE_PERIOD;
 			float speed_step = CLAMP(target_elec_vel -
 				g_nfo_reversal_elec_vel, -max_elec_step,
 				max_elec_step);
@@ -604,8 +664,7 @@ static void foc_nfo_update_reversal_state(float observed_phase)
 	if (nfo_observer.valid && isfinite(relock_speed) &&
 	    (fabsf(phase_error) <= NFO_REVERSAL_PHASE_RELOCK_RAD) &&
 	    ((target * relock_speed) > 0.0f) &&
-	    (fabsf(relock_speed) >=
-	     M_2PI * NFO_REVERSAL_RELOCK_ELECTRICAL_HZ)) {
+	    (fabsf(relock_speed) >= M_2PI * relock_hz)) {
 		if (g_nfo_reversal_relock_ticks < NFO_REVERSAL_RELOCK_TICKS)
 			g_nfo_reversal_relock_ticks++;
 	} else {
@@ -638,7 +697,8 @@ static float wrap_pi_fast(float x)
  * 导致 ADC 中断丢失 -> FOC_FAULT_ADC (2026-11-25 13:0x 实机踩到)。 */
 static uint16_t s_flux_phase_div;
 
-static void foc_nfo_publish(float phase, float phase_vel){
+static void foc_nfo_publish(float phase, float phase_vel)
+{
 	float ctrl_error = wrap_pi_fast(nfo_observer.phase - phase);
 
 	/* 遥测必须与"编码器真值"比: phase 是无感模式下的控制角, 而控制角在
@@ -697,7 +757,8 @@ void FOC_step_start(float amp)
 	if (step_state != 0U)
 		return;
 	/* 只在使能的 RUN 状态下接受, 否则电流环会在失能时驱动 PWM */
-	if (!FOC.is_armed || (foc_get_stage() != RUN))
+	if (!FOC.is_armed || (foc_get_stage() != RUN) ||
+	    foc_sensorless_active())
 		return;
 	if (!isfinite(amp) || !isfinite(b))
 		return;
@@ -938,6 +999,7 @@ void foc_update_voltages(void)
 	static uint32_t last_frames;
 	static uint32_t stale_cnt;
 	uint16_t va, vb, vc, vbus_raw;
+	uint32_t frames;
 
 	if (adc1_read_ibus(&ibus_raw)) {
 		FOC.Ibus = ibus_raw;
@@ -952,17 +1014,16 @@ void foc_update_voltages(void)
 	/* 相电压帧由 ADC 中断 (PWM 同步) 采集并发布, 这里只读快照。
 	 * 读前后比对帧计数, 避免拿到跨两帧的撕裂快照。 */
 	{
-		uint32_t f0 = FOC.vadc_frames;
-
+		frames = FOC.vadc_frames;
 		va = FOC.va_raw;
 		vb = FOC.vb_raw;
 		vc = FOC.vc_raw;
 		vbus_raw = FOC.vbus_raw;
-		if (f0 != FOC.vadc_frames)
+		if (frames != FOC.vadc_frames)
 			return; /* 本拍作废, 下一拍再读 */
 	}
 
-	if (FOC.vadc_frames == last_frames) {
+	if (frames == last_frames) {
 		/* 硬件触发队列停更。绝不退回软件触发 TRG0B (会与 20kHz 硬件
 		 * 触发抢 DMA 缓冲和完成标志)。
 		 * 但单帧校验失败是正常波动, 不应立刻累计成故障: 连续 20ms
@@ -975,7 +1036,7 @@ void foc_update_voltages(void)
 		return;
 	}
 	stale_cnt = 0U;
-	last_frames = FOC.vadc_frames;
+	last_frames = frames;
 	FOC.adc_voltage_missed = 0;
 	FOC.adc_voltage_frames++; /* 成功读到一次 1kHz 电压采样 (去抖用) */
 
@@ -983,17 +1044,9 @@ void foc_update_voltages(void)
 	FOC.Vb = ((float)vb - FOC.Vb_midpoint) * k;
 	FOC.Vc = ((float)vc - FOC.Vc_midpoint) * k;
 
-	/* 合理性检查: 24V 母线对应码值约 22700 (16:1)。读到 0/极小/满量程
-	 * 说明这一帧是垃圾 (软件触发偶尔拿到未更新的 DMA 缓冲), 绝不能拿它
-	 * 去拉 Vbus_filt —— 一旦被拉到 0, 1.5/Vbus 变成 inf, duty 变 NaN,
-	 * 观测器电压输入归零, NFO 20ms 内必失锁 (2026-11-25 13:06 实录)。 */
-	if ((vbus_raw >= 8000U) && (vbus_raw <= 63000U)) {
-		float vbus = (float)vbus_raw *
-			     (3.3f / 65536.0f) * FOC_VBUS_DIVIDER;
-
-		FOC.Vbus = vbus;
-		UTILS_LP_FAST(FOC.Vbus_filt, vbus, 0.1f);
-	}
+	/* 保护需要看到量程两端；调制另用滤波值和除零保护。 */
+	FOC.Vbus = (float)vbus_raw * (3.3f / 65536.0f) * FOC_VBUS_DIVIDER;
+	UTILS_LP_FAST(FOC.Vbus_filt, FOC.Vbus, 0.1f);
 }
 
 /* PWM 外设死区与栅极驱动器延迟叠加.
@@ -1001,6 +1054,7 @@ void foc_update_voltages(void)
  * 所以取 140ns (原来按数据手册的 100ns 会少补 0.037V ≈ 0.9A). */
 #define DT_DEAD_NS (PWM_DEAD_TIME_NS + 140U)
 #define DT_COMP_ITH (0.8f)
+#define NFO_DEADTIME_CURRENT_BAND_A 0.16f
 
 /* 母线电压保护: Vbus_filt 被拉到 0 或变 NaN 时回退到标称值。
  * 否则 1.5/Vbus 变成 inf, 调制量/duty 全变 NaN, 观测器电压输入归零 ——
@@ -1122,7 +1176,7 @@ void foc_disarm(void)
 
 void foc_arm(void)
 {
-	if (!FOC.adc_ready) {
+	if (!FOC.adc_ready || FOC.adc_voltage_frames == 0U) {
 		FOC.fault_code |= FOC_FAULT_ADC;
 		FOC.statusword.errors.adc_fault = 1;
 		return;
@@ -1146,6 +1200,16 @@ void foc_arm(void)
 	/* 故障未清除则拒绝使能 (故障锁存, 需上位机 0x22 禁用 + 0x26 清故障)。
 	 * 先查故障再开输出, 避免在故障态短暂使能 PWM。 */
 	if (FOC.fault_code != FOC_FAULT_NONE) {
+		taskEXIT_CRITICAL();
+		return;
+	}
+
+	if (FOC.Vbus > Config.protect_over_voltage)
+		FOC.fault_code |= FOC_FAULT_OVER_VOLTAGE;
+	if (FOC.Vbus < Config.protect_under_voltage)
+		FOC.fault_code |= FOC_FAULT_UNDER_VOLTAGE;
+	if (FOC.fault_code != FOC_FAULT_NONE) {
+		FOC.statusword.errors.errors_code |= (uint16_t)FOC.fault_code;
 		taskEXIT_CRITICAL();
 		return;
 	}
@@ -1405,15 +1469,33 @@ static void foc_current(float Id_set, float Iq_set, float phase,
 		dtc_a -= dt_comp * ca;
 		dtc_b -= dt_comp * cb;
 		dtc_c -= dt_comp * cc;
+
+		FOC.duty_a_base = nfo_duty_a;
+		FOC.duty_b_base = nfo_duty_b;
+		FOC.duty_c_base = nfo_duty_c;
+		float fade_speed = 2.0f * M_2PI * NFO_PLL_MIN_ELECTRICAL_HZ;
+		float speed = fabsf(g_nfo_speed_filt);
+		if (g_sl.direct && speed < fade_speed && sl_active(&g_sl)) {
+			/* 小电流时占空比前馈只补了部分死区。估算端用实测
+			 * 电流方向扣除剩余的压降，避免把它积分为转子磁链。 */
+			float blend = fminf(2.0f * (1.0f - speed / fade_speed), 1.0f);
+			float sa = CLAMP(ia / NFO_DEADTIME_CURRENT_BAND_A, -1.0f, 1.0f);
+			float sb = CLAMP(ib / NFO_DEADTIME_CURRENT_BAND_A, -1.0f, 1.0f);
+			float sc = CLAMP(ic / NFO_DEADTIME_CURRENT_BAND_A, -1.0f, 1.0f);
+
+			nfo_duty_a = CLAMP(nfo_duty_a + blend * dt_comp * (sa - ca),
+					  0.0f, 0.96f);
+			nfo_duty_b = CLAMP(nfo_duty_b + blend * dt_comp * (sb - cb),
+					  0.0f, 0.96f);
+			nfo_duty_c = CLAMP(nfo_duty_c + blend * dt_comp * (sc - cc),
+					  0.0f, 0.96f);
+		}
 		/* PWM 上桥输出极性与 SVPWM 比较值反相，恢复基准高边占空比后还原 αβ 电压。 */
 		nfo_pending_voltage_alpha = -foc_vbus_safe() *
 			(2.0f * nfo_duty_a - nfo_duty_b - nfo_duty_c) / 3.0f;
 		nfo_pending_voltage_beta = -foc_vbus_safe() *
 			(nfo_duty_b - nfo_duty_c) * ONE_BY_SQRT3;
 		/* 发布补偿前后占空比供录波回放。 */
-		FOC.duty_a_base = nfo_duty_a;
-		FOC.duty_b_base = nfo_duty_b;
-		FOC.duty_c_base = nfo_duty_c;
 		FOC.duty_a_comp = dtc_a;
 		FOC.duty_b_comp = dtc_b;
 		FOC.duty_c_comp = dtc_c;
@@ -1434,6 +1516,21 @@ static void foc_current(float Id_set, float Iq_set, float phase,
 	/* 20kHz 录波快照: 记本拍控制量, 由 ISR 开头写进环形缓冲 */
 	foc_trace_capture(phase, i_alpha, i_beta,
 			  FOC.nfo_valpha, FOC.nfo_vbeta);
+}
+
+static void foc_sensorless_current(float id, float iq, float phase,
+				  float elec_vel)
+{
+	float limit = Config.current_limit;
+	float magnitude_squared = id * id + iq * iq;
+
+	if (magnitude_squared > limit * limit) {
+		float scale = limit / sqrtf(magnitude_squared);
+
+		id *= scale;
+		iq *= scale;
+	}
+	foc_current(id, iq, phase, elec_vel);
 }
 
 /*==================== ADC 采样峰峰值诊断 ====================*/
@@ -1495,18 +1592,6 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 			g_dead_ns_cur = FOC.dead_comp_ns;
 	}
 
-	/* 相电压/母线: 每 2 拍软件触发一次 (10kHz), 下一拍读取。
-	 * 不这样做的话 ADC1 的 4 路队列会在 ADC0 ISR 里读到正在写的帧,
-	 * 快照永远卡在旧值 (2026-11-25 实机定位)。 */
-	{
-		static uint8_t vdiv;
-
-		if (++vdiv >= 2U) {
-			vdiv = 0U;
-			adc1_request_voltages();
-		}
-	}
-
 	foc_adc_pp_track(ia_raw, ib_raw, ic_raw);
 	float ia = ((float)ia_raw - FOC.Ia_midpoint) * FOC_CURRENT_SCALE;
 	float ib = ((float)ib_raw - FOC.Ib_midpoint) * FOC_CURRENT_SCALE;
@@ -1529,14 +1614,9 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 
 	FOC.isum = ia + ib + ic;
 
-	/* 相电压帧统一在这里取 (PWM 同步硬件触发, 非阻塞):
-	 *  - 观测器要用电压, ISR 是唯一合适的消费者;
-	 *  - 1kHz 任务只读这里发布的快照, 不再碰 ADC, 避免两边抢
-	 *    "队列完成标志" 导致互相偷帧。
-	 * ADC1 队列 4 路比 ADC0 电流队列 3 路慢, 本 ISR 触发时 ADC1 末通道
-	 * 通常还没完成, TRG_CMPT_FLAG 未置位 -> 本拍沿用上一帧, 下一拍才
-	 * 读到它。因此电压快照固定滞后电流一个 PWM 周期 (50µs), 不是同拍。 */
+	/* 先取上一帧再触发下一帧，避免复制期间 DMA 重写缓冲。 */
 	{
+		static uint8_t vdiv;
 		uint16_t va, vb, vc, vbus;
 
 		if (adc1_latest_voltages(&va, &vb, &vc, &vbus)) {
@@ -1545,6 +1625,10 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 			FOC.vc_raw = vc;
 			FOC.vbus_raw = vbus;
 			FOC.vadc_frames++;
+		}
+		if (++vdiv >= 2U) {
+			vdiv = 0U;
+			adc1_request_voltages();
 		}
 	}
 
@@ -1596,7 +1680,7 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 
 	/* RUN 退出后，阶跃给定随之作废。 */
 	if ((step_state == 1U) &&
-	    (!FOC.is_armed || (stage != RUN)))
+	    (!FOC.is_armed || (stage != RUN) || foc_sensorless_active()))
 		step_state = 0U;
 
 	/* 锁定转子时记录 Iq 阶跃响应，用于分析电流环带宽。 */
@@ -1684,10 +1768,11 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 	if (g_sl_ready && sl_active(&g_sl)) {
 		sl_state_t prev = g_sl.state;
 		float nfo_phase = FOC.nfo_phase;
+		bool acquiring = g_sl.direct && !g_sl.acquired;
 		/* NLFO 后级 PLL 输出已平滑，但直接接入会把瞬时 PLL 速度纹波带进
 		 * 电流环。保留速度预测，并用独立的较快角度校正增益跟踪 PLL 相位。 */
 		static float tracked_nfo_phase;
-		if (prev == SL_NFO && isfinite(nfo_phase) &&
+		if (prev == SL_NFO && !acquiring && isfinite(nfo_phase) &&
 		    isfinite(tracked_nfo_phase)) {
 			float predicted = wrap_pi_fast(tracked_nfo_phase +
 				g_nfo_speed_filt * CURRENT_MEASURE_PERIOD);
@@ -1696,19 +1781,60 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 				FOC_NFO_FEEDBACK_FILTER_ALPHA * error);
 		}
 		tracked_nfo_phase = nfo_phase;
-		if (prev == SL_NFO)
+		if (prev == SL_NFO && !acquiring)
 			foc_nfo_update_reversal_state(nfo_phase);
 		bool reversal_bridge = g_nfo_reversal_active;
 		bool sl_nfo_valid = reversal_bridge ? true :
 			foc_nfo_lockable();
 		float sl_nfo_phase = reversal_bridge ?
 			g_nfo_reversal_phase : nfo_phase;
-		float sl_nfo_vel = reversal_bridge ?
-			g_nfo_reversal_elec_vel : FOC.nfo_phase_vel;
+		float sl_nfo_vel = FOC.nfo_phase_vel;
+
+		if (acquiring) {
+			bool current_mode =
+				Controller.ctrl_mode == CONTROL_MODE_CURRENT_RAMP;
+			float target = current_mode ? Controller.input_current :
+				Controller.input_velocity;
+
+			g_nfo_target_direction = (target > 0.0f) - (target < 0.0f);
+			sl_nfo_valid = sl_nfo_valid && nfo_has_step &&
+				       (target * FOC.nfo_phase_vel > 0.0f);
+		}
+		if (reversal_bridge)
+			sl_nfo_vel = g_nfo_reversal_elec_vel;
+		else if (prev == SL_NFO && !acquiring && isfinite(sl_nfo_vel))
+			sl_nfo_vel = g_nfo_speed_filt;
 		sl_step(&g_sl, CURRENT_MEASURE_PERIOD, sl_nfo_valid,
 			sl_nfo_phase, sl_nfo_vel);
 
-		if ((prev != SL_NFO) && (g_sl.state == SL_NFO)) {
+		if (prev == SL_ALIGN && g_sl.direct && g_sl.state == SL_NFO) {
+			/* 用预定位的静止角重新初始化观测器。 */
+			foc_nfo_reset();
+			tracked_nfo_phase = g_sl.angle;
+			g_nfo_speed_filt = 0.0f;
+			g_nfo_hold_ticks = FOC_SL_SPEED_HOLD_TICKS;
+			g_sl_closed = true;
+			FOC.Iq_set = 0.0f;
+			if (Controller.ctrl_mode == CONTROL_MODE_VELOCITY_RAMP &&
+			    Controller.input_velocity != 0.0f &&
+			    Config.pole_pairs > 0) {
+				float target = Controller.input_velocity;
+				float observable_speed =
+					2.0f * NFO_PLL_MIN_ELECTRICAL_HZ /
+					(float)Config.pole_pairs;
+				float breakaway_iq = fminf(
+					0.50f * g_sl.cfg.align_current_a,
+					Config.current_limit);
+
+				/* 起转阶段的给定留在可观测区，避免速度环把
+				 * 刚起转的转子刹回低于 NFO 门限的转速。 */
+				Controller.vel_setpoint = CLAMP(target,
+					-observable_speed, observable_speed);
+				Controller.vel_integrator =
+					copysignf(breakaway_iq, target);
+			}
+			foc_trace_arm();
+		} else if ((prev != SL_NFO) && (g_sl.state == SL_NFO)) {
 			g_nfo_target_direction =
 				g_sl.elec_vel >= 0.0f ? 1.0f : -1.0f;
 			g_nfo_reversal_active = false;
@@ -1792,6 +1918,8 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 			} else {
 				float spd = FOC.nfo_phase_vel;
 
+				if (acquiring && !sl_nfo_valid)
+					spd = 0.0f;
 				if (!isfinite(spd))
 					spd = g_nfo_speed_filt;
 				float step = (spd - g_nfo_speed_filt) *
@@ -1837,14 +1965,15 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 		FOC.control_phase = sl_phase;
 		FOC.nfo_reversal_active = (float)g_nfo_reversal_source;
 		if (sl_override_idq(&g_sl)) {
-			foc_current(sl_id_cmd(&g_sl), sl_iq_cmd(&g_sl), sl_phase,
-				    g_sl.elec_vel);
+			foc_sensorless_current(sl_id_cmd(&g_sl),
+					       sl_iq_cmd(&g_sl), sl_phase,
+					       g_sl.elec_vel);
 		} else {
 			/* Iq 给定: 前 g_sl_openloop_ticks 拍走**电流开环**,
 			 * 之后才让速度环接手。见 g_sl_openloop_ticks 的说明。 */
 			float iq_sl;
 
-			if (g_sl.nfo_ticks < g_sl_openloop_ticks) {
+			if (!g_sl.direct && g_sl.nfo_ticks < g_sl_openloop_ticks) {
 				iq_sl = g_sl_openloop_iq;
 			} else {
 				if (!g_sl_closed) {
@@ -1872,7 +2001,8 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 			 * (= I·sin(帧差)) 平滑衰减到 0。
 			 * 参考系平滑旋转时不需要这个补偿: 电流给定一直在旋转
 			 * 坐标系里, 物理电流会跟着参考系转过去。 */
-			float id_sl = (g_sl.cfg.angle_blend_ticks == 0U) ?
+			float id_sl = (g_sl.direct ||
+				       g_sl.cfg.angle_blend_ticks == 0U) ?
 					      sl_id_ref(&g_sl) :
 					      0.0f;
 			/* 电压前馈必须用滤波后的速度, 不能用 nfo_phase_vel:
@@ -1883,7 +2013,8 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 			 * OCIQ=11.5A 而指令只有 3.3A)。 */
 			float feedforward_elec_vel = g_nfo_reversal_active ?
 				g_nfo_reversal_elec_vel : g_nfo_speed_filt;
-			foc_current(id_sl, iq_sl, sl_phase, feedforward_elec_vel);
+			foc_sensorless_current(id_sl, iq_sl, sl_phase,
+					       feedforward_elec_vel);
 		}
 		return;
 	}

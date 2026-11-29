@@ -15,6 +15,13 @@ set(APP_NAME foc)
 # (UART). 若日后启用 RTT, 需同时排除该 syscall 文件并移除 tim.h 对它的依赖.
 set(CONFIG_SEGGER_RTT 0)
 
+# The application supplies its own DMA manager and uses the SDK SPI component.
+set(CONFIG_DMA_MGR 0)
+set(CONFIG_HPM_SPI 1)
+set(CONFIG_FREERTOS 1)
+set(CONFIG_CHERRYUSB 1)
+set(CONFIG_USB_DEVICE 1)
+set(CONFIG_USB_DEVICE_CDC_ACM 1)
 
 # the following lines before "### END ###" are added during project localization
 ### START ###
@@ -40,13 +47,14 @@ sdk_compile_definitions(-DCONFIG_NDEBUG_CONSOLE=1)
 # SPI 组件的非阻塞(DMA)收发接口被 #if USE_DMA_MGR 包着，不开这个宏就没有声明
 sdk_compile_definitions(-DUSE_DMA_MGR=1)
 
-# USB 虚拟串口 (CherryUSB CDC ACM)
-set(CONFIG_CHERRYUSB 1)
-set(CONFIG_USB_DEVICE 1)
-set(CONFIG_USB_DEVICE_CDC_ACM 1)
+# Match the SES debug configuration's optimization for real-time control.
+if(CMAKE_BUILD_TYPE STREQUAL "debug")
+  sdk_compile_options(-O1)
+endif()
 
 sdk_inc(core/inner/inc)
 sdk_inc(core/outer/inc)
+sdk_inc(hpm_sdk_localized_for_hpm5e00evk/components/dma_mgr)
 
 sdk_app_src(core/inner/src/main.c)
 sdk_app_src(core/inner/src/log.c)
@@ -59,7 +67,6 @@ sdk_app_src(core/inner/src/dma.c)
 sdk_app_src(core/inner/src/cdc_acm.c)
 sdk_app_src(core/outer/src/foc.c)
 sdk_app_src(core/outer/src/nfo.c)
-sdk_app_src(core/outer/src/nfo_takeover.c)
 sdk_app_src(core/outer/src/sensorless.c)
 sdk_app_src(core/outer/src/foc_task.c)
 sdk_app_src(core/outer/src/foc_cal.c)

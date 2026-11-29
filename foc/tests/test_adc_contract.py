@@ -53,7 +53,12 @@ class AdcContractTests(unittest.TestCase):
 
     def test_sampling_failure_cannot_arm_or_run_indefinitely(self):
         self.assertRegex(FOC, r"bool\s+foc_adc_midpoint\s*\(")
-        self.assertRegex(FOC, r"if\s*\(!FOC\.adc_ready\)\s*\{[^}]*return;" )
+        arm = FOC.split("void foc_arm(void)", 1)[1].split("\n}", 1)[0]
+        self.assertRegex(
+            arm,
+            r"if \(!FOC\.adc_ready \|\| FOC\.adc_voltage_frames == 0U\)"
+            r"\s*\{[^}]*return;",
+        )
         self.assertIn("FOC_FAULT_ADC", TASK)
         self.assertIn("FOC.adc_current_missed", TASK)
         self.assertIn("FOC.adc_voltage_missed", TASK)
@@ -69,7 +74,6 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("adc_current_snapshot", midpoint)
         self.assertIn("adc1_read_ibus", midpoint)
         self.assertRegex(midpoint, r"times\s*<\s*16U")
-        self.assertRegex(FOC, r"if\s*\(!FOC\.adc_ready\)\s*\{[^}]*return;" )
 
     def test_raw_phase_overcurrent_precedes_all_active_pwm_paths(self):
         callback = FOC.split("void foc_adc_callback(", 1)[1]
@@ -123,11 +127,18 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("g_nfo_reversal_relock_ticks", reversal)
         self.assertIn("NFO_REVERSAL_RELOCK_TICKS", reversal)
         self.assertIn("NFO_REVERSAL_RELOCK_ELECTRICAL_HZ", reversal)
-        self.assertIn("NFO_REVERSAL_MAX_TICKS", reversal)
+        self.assertRegex(
+            reversal, r"foc_nfo_reversal_timeout\(bridge_target,\s*relock_hz\)",
+        )
+        self.assertIn("g_nfo_reversal_timeout_s", reversal)
+        self.assertIn("if (g_nfo_reversal_source != 1U)", reversal)
+        self.assertIn("wrap_pi_fast(g_sl.angle - encoder_phase)", reversal)
+        self.assertIn("encoder_phase += g_nfo_reversal_encoder_offset;",
+                      reversal)
         self.assertIn("static volatile bool g_nfo_reversal_active", FOC)
         self.assertIn("float bridge_target = Controller.vel_setpoint;", FOC)
         self.assertIn("M_2PI * pole_pairs * bridge_target", FOC)
-        self.assertIn("NFO_REVERSAL_ACCEL_RPS_S (5.0f)", FOC)
+        self.assertIn("SL_VELOCITY_RAMP_LIMIT_RPS_S", FOC)
         self.assertIn(
             "volatile float input_velocity",
             (ROOT / "core/outer/inc/foc_ctrl.h").read_text(encoding="utf-8"),
@@ -136,14 +147,9 @@ class AdcContractTests(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("volatile float vel_setpoint", ctrl_header)
         self.assertIn("g_nfo_reversal_active ? g_nfo_reversal_elec_vel", FOC)
-        self.assertIn("NFO_REVERSAL_VEL_RAMP_LIMIT_RPS_S NFO_VEL_RAMP_LIMIT_RPS_S",
-                      CTRL)
-        self.assertIn("if (nfo_reversal_just_started || nfo_reversal_just_ended)",
-                      CTRL)
-        self.assertNotIn("iq_set = nfo_reversal_iq", CTRL)
-        self.assertNotIn("NFO_REVERSAL_TORQUE_A", CTRL)
+        self.assertIn("SL_VELOCITY_RAMP_LIMIT_RPS_S;", CTRL)
+        self.assertIn("CTRL_PERIOD * ramp", CTRL)
         self.assertIn("nfo_reversal ? 1.0f : NFO_VEL_KP_SCALE", CTRL)
-        self.assertIn("NFO_REVERSAL_VEL_RAMP_LIMIT_RPS_S", CTRL)
 
     def test_nfo_voltage_reconstruction_matches_pwm_output_polarity(self):
         # 重建电压必须走 foc_vbus_safe() (Vbus 掉到 0 时回退标称值,
@@ -193,8 +199,8 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("adc16_trigger_pmt_by_sw(HPM_ADC1, ADC1_TRIG_CH)", ADC)
         self.assertEqual(ADC.count("adc16_pmt_config_t pmt_cfg = {0};"), 2)
 
-    def test_runtime_never_soft_triggers_the_hw_driven_voltage_queue(self):
-        """软件触发 TRG0B 会与 20kHz 硬件触发抢 DMA/完成标志 -> 撕裂帧。"""
+    def test_isr_reads_voltage_frame_before_triggering_next_one(self):
+        """ADC1 由电流 ISR 独占，任务只读取经过验证的快照。"""
         midpoint = FOC[
             FOC.index("bool foc_adc_midpoint") :
             FOC.index("void foc_update_voltages")
@@ -213,15 +219,18 @@ class AdcContractTests(unittest.TestCase):
         # 不能每拍直接累计 (否则偶发丢帧 3ms 就误报 FOC_FAULT_ADC)
         self.assertIn("stale_cnt", update)
         self.assertIn("stale_cnt >= 20U", update)
-        # 母线码值要做合理性检查, 否则垃圾帧会把 Vbus_filt 拉到 0
-        self.assertIn("vbus_raw >= 8000U", update)
-        # 整个 foc.c 都不再直接调用软件触发读相电压
-        self.assertNotIn("adc1_read_all(&", FOC)
+        # 有效母线帧的量程端点也必须报告给独立的保护逻辑。
+        self.assertIn("FOC.Vbus = (float)vbus_raw", update)
+        self.assertNotRegex(update, r"if\s*\([^\n]*vbus_raw")
+        self.assertNotIn("adc1_read_all", ADC)
 
         # 相电压: 软件触发 + 隔拍读取 (触发后 50µs 整帧才写完,
         # 下一次触发在 100µs 后, DMA 缓冲绝对静止)
         self.assertIn("adc1_request_voltages();", FOC)
         self.assertIn("vdiv >= 2U", FOC)
+        callback = FOC.split("void foc_adc_callback(", 1)[1]
+        self.assertLess(callback.index("adc1_latest_voltages("),
+                        callback.index("adc1_request_voltages();"))
         latest = ADC[
             ADC.index("bool adc1_latest_voltages") :
             ADC.index("void adc_callback_set")
@@ -314,7 +323,6 @@ class AdcContractTests(unittest.TestCase):
     def test_nfo_loss_detection_uses_quality_after_grace(self):
         """数值有限但观测失效 (磁链越界 / 转速出范围) 也必须能判失锁。"""
         seg = SL[SL.index("case SL_NFO:") :]
-        seg = seg[:1500]  # SL_NFO 分支本身约 40 行
         self.assertIn("SL_NFO_GRACE_S", seg)
         self.assertIn("!nfo_valid", seg)
         self.assertIn("SL_ERR_NFO_LOST", seg)
@@ -423,7 +431,8 @@ class AdcContractTests(unittest.TestCase):
         adc = FOC.split("if (g_sl_ready && sl_active(&g_sl))", 1)[1]
         tracking = adc.split("if ((prev != SL_NFO)", 1)[0]
         self.assertIn("float nfo_phase = FOC.nfo_phase;", tracking)
-        self.assertIn("prev == SL_NFO && isfinite(nfo_phase)", tracking)
+        self.assertIn("prev == SL_NFO && !acquiring && isfinite(nfo_phase)",
+                      tracking)
         self.assertIn("g_nfo_speed_filt * CURRENT_MEASURE_PERIOD", tracking)
         self.assertIn("FOC_NFO_FEEDBACK_FILTER_ALPHA * error", tracking)
         self.assertIn("bool reversal_bridge = g_nfo_reversal_active;", tracking)
@@ -431,16 +440,17 @@ class AdcContractTests(unittest.TestCase):
             tracking,
             r"sl_nfo_phase\s*=\s*reversal_bridge \?\s*"
             r"g_nfo_reversal_phase : nfo_phase;")
-        self.assertRegex(
-            tracking,
-            r"sl_nfo_vel\s*=\s*reversal_bridge \?\s*"
-            r"g_nfo_reversal_elec_vel : FOC\.nfo_phase_vel;")
+        self.assertIn("float sl_nfo_vel = FOC.nfo_phase_vel;", tracking)
+        self.assertIn("sl_nfo_vel = g_nfo_reversal_elec_vel;", tracking)
+        self.assertIn("sl_nfo_vel = g_nfo_speed_filt;", tracking)
         self.assertNotRegex(tracking, r"FOC\.nfo_phase\s*=")
 
         reversal = FOC.split("static void foc_nfo_update_reversal_state", 1)[1]
         self.assertIn("g_nfo_reversal_phase = g_sl.angle;", reversal)
-        self.assertIn("NFO_REVERSAL_ACCEL_RPS_S * CURRENT_MEASURE_PERIOD",
-                      reversal)
+        self.assertRegex(
+            reversal,
+            r"SL_VELOCITY_RAMP_LIMIT_RPS_S\s*\*\s*CURRENT_MEASURE_PERIOD",
+        )
         self.assertIn("foc_nfo_update_reversal_state(float observed_phase)",
                       FOC)
         self.assertIn("g_nfo_reversal_phase = observed_phase;", reversal)
@@ -504,6 +514,8 @@ class AdcContractTests(unittest.TestCase):
         start_fn = FOC.split("bool foc_sensorless_start(void)", 1)[1].split(
             "\n}", 1)[0]
         self.assertIn("if (stage != IDLE)", start_fn)
+        self.assertIn("!foc_sensorless_mode_allowed(mode)", start_fn)
+        self.assertIn("sl_start_direct(&g_sl)", start_fn)
         self.assertIn("g_sl_start_result = 10 + (int32_t)stage", start_fn)
         self.assertIn("if (!foc_request_stage(RUN))", start_fn)
         self.assertIn("g_sl_start_result = 5", start_fn)
@@ -609,7 +621,9 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("g_sl_openloop_iq", FOC)
         self.assertIn("g_sl_closed", FOC)
         # 开环段固定给接续值
-        oloop = FOC.split("if (g_sl.nfo_ticks < g_sl_openloop_ticks)", 1)[1]
+        oloop = FOC.split(
+            "if (!g_sl.direct && g_sl.nfo_ticks < g_sl_openloop_ticks)", 1,
+        )[1]
         self.assertIn("iq_sl = g_sl_openloop_iq;", oloop.split("} else {", 1)[0])
         # 切入时对齐目标与积分器
         close = oloop.split("if (!g_sl_closed)", 1)[1].split("}", 1)[0]

@@ -12,6 +12,12 @@ typedef enum {
 	CONTROL_MODE_POSITION_PROFILE = 3, /* S 形轨迹规划 */
 } tControlMode;
 
+static inline bool foc_sensorless_mode_allowed(tControlMode mode)
+{
+	return mode == CONTROL_MODE_CURRENT_RAMP ||
+	       mode == CONTROL_MODE_VELOCITY_RAMP;
+}
+
 typedef struct sController {
 	int ctrl_mode; /* 当前控制模式 */
 

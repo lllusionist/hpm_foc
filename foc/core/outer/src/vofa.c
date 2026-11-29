@@ -66,7 +66,7 @@ static bool vofa_send_statusword(void)
 	    "STAGE=%d,ADC=%d,ADCFR=%lu,SL=%d,START=%ld,HBCNT=%lu,HBAGE=%lu,"
 	    "SLHZ=%.2f,VH=%u,VT=%u,VQ=%u,VQMAX=%u,VDROP=%lu,"
 	    "VTXOK=%lu,VTXFAIL=%lu,VLOOP=%lu,VSEND=%lu,TREQ=%u,"
-	    "STEP=%u,TRACE=%u\n",
+	    "STEP=%u,TRACE=%u,ADCTRIP=%lu\n",
 	    FOC.statusword.status.status_code, FOC.statusword.errors.errors_code,
 	    (int)FOC.statusword.status.armed, (int)FOC.statusword.status.switched_on,
 	    (int)FOC.statusword.status.target_reached, (int)foc_get_stage(),
@@ -82,7 +82,8 @@ static bool vofa_send_statusword(void)
 	    (unsigned long)vofa_task_loop_count,
 	    (unsigned long)vofa_wave_send_call_count,
 	    (unsigned)trace_dump_req,
-	    (unsigned)FOC_step_state(), (unsigned)foc_trace_state());
+	    (unsigned)FOC_step_state(), (unsigned)foc_trace_state(),
+	    (unsigned long)foc_adc_trip_sources());
 	if (n <= 0 || n >= (int)sizeof(line) - 1)
 		return false;
 	return cdc_acm_transmit((const uint8_t *)line, (uint16_t)n);

@@ -121,7 +121,7 @@ class TestNfoMode(unittest.TestCase):
         self.assertEqual(w.lbl_nfo_state.text(), "NFO 闭环 · 480 rpm")
         self.assertFalse(w.mode_buttons[2].isEnabled())
         w._send_target_value(-8.0)
-        self.assertNotIn(call(CMD["velocity"], -8.0), self.tx.call_args_list)
+        self.tx.assert_called_with(CMD["velocity"], -8.0)
         w._send_target_value(7.5)
         self.tx.assert_called_with(CMD["velocity"], 7.5)
         w._send_heartbeat()
@@ -134,6 +134,18 @@ class TestNfoMode(unittest.TestCase):
         self.tx.reset_mock()
         self.submit_speed()
         self.tx.assert_not_called()
+
+    def test_negative_target_starts_nfo_and_positive_target_reverses_it(self):
+        self.select_and_enable()
+        self.window._send_target_value(-8.0)
+        self.reply()
+        self.assertEqual(self.tx.call_args_list[-2:], [
+            call(CMD["velocity"], -8.0),
+            call(CMD["sensorless_start"], None),
+        ])
+        self.feedback(4, -480)
+        self.window._send_target_value(8.0)
+        self.tx.assert_called_with(CMD["velocity"], 8.0)
 
     def test_refuses_armed_drive_and_uncalibrated_motor(self):
         w = self.window

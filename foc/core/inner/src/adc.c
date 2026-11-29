@@ -260,57 +260,6 @@ bool adc1_latest_voltages(uint16_t *va, uint16_t *vb, uint16_t *vc, uint16_t *vb
 	return true;
 }
 
-/* 软触发 ADC1 抢占队列, 只接受完整帧.
- *
- * ⚠️ 运行时禁止调用: TRG0B 已由 PWM0_TRGO_0 以 20kHz 硬件触发 (PWM 计数器
- * 在 pwm_init() 里就已启动, 失能只是强制输出无效电平, 计数器/TRGO 不停)。
- * 软件触发同一队列会抢 DMA 缓冲和 TRG_CMPT_FLAG, 触发 TRIG_SW/HW_CFLCT,
- * 并让 ISR 读到撕裂帧。仅保留给离线/出厂诊断 (须先断开硬件触发)。
- * 上电中点标定与 1kHz 电压换算都只读 ISR 发布的快照, 不调用本函数。 */
-bool adc1_read_all(uint16_t *va, uint16_t *vb, uint16_t *vc, uint16_t *vbus)
-{
-	for (uint8_t i = 0; i < ADC1_QUEUE_LEN; i++)
-		adc1_dma_buf[ADC1_DMA_OFFSET + i].adc_ch = 0x1FU;
-	HPM_ADC1->TRG_CMPT_FLAG = (1U << ADC1_TRIG_CH);
-	adc16_clear_status_flags(HPM_ADC1, adc16_get_status_flags(HPM_ADC1));
-
-	adc16_trigger_pmt_by_sw(HPM_ADC1, ADC1_TRIG_CH);
-
-	for (uint32_t i = 0; i < 4000U; i++) {
-		uint32_t st = adc16_get_status_flags(HPM_ADC1);
-		if (st & ADC_PMT_ERROR_MASK) {
-			adc16_clear_status_flags(HPM_ADC1, st);
-			break;
-		}
-		if (HPM_ADC1->TRG_CMPT_FLAG & (1U << ADC1_TRIG_CH)) {
-			bool valid = true;
-			for (uint8_t ch = 0; ch < ADC1_QUEUE_LEN; ch++) {
-				volatile adc16_pmt_dma_data_t *sample =
-				    &adc1_dma_buf[ADC1_DMA_OFFSET + ch];
-				valid = valid &&
-					sample->trig_ch == ADC1_TRIG_CH &&
-					sample->seq_num == ch &&
-					sample->adc_ch == adc1_ch_tab[ch];
-			}
-			if (valid) {
-				*va = adc1_dma_buf[ADC1_DMA_OFFSET].result;
-				*vb = adc1_dma_buf[ADC1_DMA_OFFSET + 1U].result;
-				*vc = adc1_dma_buf[ADC1_DMA_OFFSET + 2U].result;
-				*vbus =
-				    adc1_dma_buf[ADC1_DMA_OFFSET + 3U].result;
-				HPM_ADC1->TRG_CMPT_FLAG = (1U << ADC1_TRIG_CH);
-				adc16_clear_status_flags(
-				    HPM_ADC1, adc16_get_status_flags(HPM_ADC1));
-				return true;
-			}
-			break;
-		}
-	}
-
-	bad_voltage_frames++;
-	return false;
-}
-
 void adc_callback_set(adc_callback_t sink)
 {
 	adc_callback = sink;

@@ -39,12 +39,20 @@ void USB_parse_frame(UsbFrame *frame)
 
 	// 中断里只记请求, 由 1kHz 控制任务执行
 	case USB_CMD_SET_OP_MODE: {
-		int mode = (int)data_to_float(&frame->data[0]);
-		if (mode >= 0 && mode <= CONTROL_MODE_POSITION_PROFILE) {
-			Controller.op_mode_req = (tControlMode)mode;
-			Controller.op_mode_pending = true;
-			Config.default_op_mode = mode;
-		}
+		float value = data_to_float(&frame->data[0]);
+		tControlMode mode;
+
+		if (value < 0.0f || value > CONTROL_MODE_POSITION_PROFILE)
+			break;
+		mode = (tControlMode)value;
+		if (value != (float)mode)
+			break;
+		if (foc_sensorless_active() &&
+		    !foc_sensorless_mode_allowed(mode))
+			break;
+		Controller.op_mode_req = mode;
+		Controller.op_mode_pending = true;
+		Config.default_op_mode = mode;
 		break;
 	}
 

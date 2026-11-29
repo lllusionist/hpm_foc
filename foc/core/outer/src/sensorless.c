@@ -3,12 +3,16 @@
 #include <math.h>
 #include <stddef.h>
 
-/* 接管等待窗口: 每窗口内若一直不满足角差门限, 记一次失败尝试. */
+/* 接管等待窗口，超时后记一次失败尝试。 */
 #define SL_HANDOVER_WINDOW_S 0.5f
 
 /* 转速差一阶平滑系数 (20 kHz 下 alpha=0.005 约等于 10 ms 时间常数) */
 #define SL_VEL_DIFF_ALPHA 0.005f
 #define SL_VEL_DIFF_INVALID 1.0e9f
+#define SL_DIRECT_ALIGN_FIRST_END 0.30f
+#define SL_DIRECT_ALIGN_BLEND_END 0.55f
+/* 静止定位避开相电流恰好过零的两个坐标轴。 */
+#define SL_DIRECT_ALIGN_PHASE_RAD (SL_TWO_PI / 24.0f)
 
 static float wrap_2pi(float phase)
 {
@@ -41,12 +45,12 @@ void sl_default_config(sl_cfg_t *cfg)
 	 *    首轮用 1.0 A 强拖, 扣除阻力后几乎没有加速余量 -> 转子跟不上,
 	 *    I-f 打滑 (编码器实测 vel 仅 ±0.7 rps, 而 I-f 已到 80 Hz=5.7 rps)。
 	 *    因此 I-f 取 3.0 A, 净加速转矩约 3 倍阻力, 远低于 8 A 限幅。
-	 *  - 预定位 1.5 A x 0.6 s: 力矩 0.026 N·m, 足以克服齿槽把转子拉住。
+	 *  - 两段静止预定位用 3.0 A，给停在齿槽位置的转子留出力矩余量。
 	 *  - 升频 15 Hz/s (电) = 1.07 rps/s, 转子有充足时间跟随。
 	 *  - I-f 80 Hz 电频率 = 5.7 rps; 实测该转速 NFO 有效率 92.9%
 	 *    (8 rps 达 99.9%), 故在此尝试接管。 */
-	cfg->align_current_a = 1.5f;
-	cfg->align_time_s = 0.6f;
+	cfg->align_current_a = 3.0f;
+	cfg->align_time_s = 0.80f;
 	cfg->if_current_a = 5.0f;
 	/* 进入接管窗口后降到 1.5 A: 转子已在转, 只需克服 ~0.7 A 的运行阻力,
 	 * 仍留 2 倍余量。这样接管瞬间的 d 轴电流基数从 5 A 降到 1.5 A,
@@ -82,7 +86,6 @@ bool sl_init(sl_t *sl, const sl_cfg_t *cfg)
 	if (!sl || !cfg)
 		return false;
 	if (!isfinite(cfg->align_current_a) || cfg->align_current_a <= 0.0f ||
-	    !isfinite(cfg->align_current_a) ||
 	    !isfinite(cfg->align_time_s) || cfg->align_time_s <= 0.0f ||
 	    !isfinite(cfg->if_current_a) || cfg->if_current_a <= 0.0f ||
 	    !isfinite(cfg->handover_current_a) ||
@@ -115,6 +118,8 @@ bool sl_init(sl_t *sl, const sl_cfg_t *cfg)
 	sl->tries = 0U;
 	sl->lost_cnt = 0U;
 	sl->nfo_ticks = 0U;
+	sl->direct = false;
+	sl->acquired = false;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
 	sl->vel_diff_ema = SL_VEL_DIFF_INVALID;
@@ -135,6 +140,8 @@ bool sl_start(sl_t *sl)
 	sl->tries = 0U;
 	sl->lost_cnt = 0U;
 	sl->nfo_ticks = 0U;
+	sl->direct = false;
+	sl->acquired = false;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
 	sl->vel_diff_ema = SL_VEL_DIFF_INVALID;
@@ -142,6 +149,14 @@ bool sl_start(sl_t *sl)
 	sl->elec_vel = 0.0f;
 	sl->if_hz = 0.0f;
 	sl->angle_err = 0.0f;
+	return true;
+}
+
+bool sl_start_direct(sl_t *sl)
+{
+	if (!sl_start(sl))
+		return false;
+	sl->direct = true;
 	return true;
 }
 
@@ -159,6 +174,8 @@ void sl_abort(sl_t *sl)
 	sl->tries = 0U;
 	sl->lost_cnt = 0U;
 	sl->nfo_ticks = 0U;
+	sl->direct = false;
+	sl->acquired = false;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
 	sl->vel_diff_ema = SL_VEL_DIFF_INVALID;
@@ -210,11 +227,23 @@ static float sl_if_current_now(const sl_t *sl)
 	       (sl->cfg.handover_current_a - sl->cfg.if_current_a) * k;
 }
 
+/* 在固定坐标系把电流从 q 轴转移到 d 轴，避开单一静态方向的死点。 */
+static float sl_direct_align_blend(const sl_t *sl)
+{
+	float progress = sl->t_s / sl->cfg.align_time_s;
+	float blend = (progress - SL_DIRECT_ALIGN_FIRST_END) /
+		      (SL_DIRECT_ALIGN_BLEND_END - SL_DIRECT_ALIGN_FIRST_END);
+
+	return fminf(fmaxf(blend, 0.0f), 1.0f);
+}
+
 float sl_id_cmd(const sl_t *sl)
 {
-	if (!sl)
+	if (!sl || sl->state != SL_ALIGN)
 		return 0.0f;
-	return (sl->state == SL_ALIGN) ? sl->cfg.align_current_a : 0.0f;
+	if (sl->direct)
+		return sl->cfg.align_current_a * sl_direct_align_blend(sl);
+	return sl->cfg.align_current_a;
 }
 
 float sl_iq_cmd(const sl_t *sl)
@@ -222,7 +251,8 @@ float sl_iq_cmd(const sl_t *sl)
 	if (!sl)
 		return 0.0f;
 	if (sl->state == SL_ALIGN)
-		return 0.0f;
+		return sl->direct ? sl->cfg.align_current_a *
+			(1.0f - sl_direct_align_blend(sl)) : 0.0f;
 	return sl_if_current_now(sl);
 }
 
@@ -250,8 +280,6 @@ float sl_id_blend(const sl_t *sl)
  * 冲偏; 这期间若按磁链带判失锁, 接管后 37ms 就跳闸 (2026-11-25 实测)。
  * 200ms 足够观测器重新收敛, 之后恢复质量判据, 用来兜住
  * "角度/速度都是有限值、但观测已经失效"的情况。 */
-#define SL_NFO_GRACE_S (0.20f)
-
 static void sl_enter_if(sl_t *sl)
 {
 	sl->state = SL_IF_RAMP;
@@ -277,6 +305,9 @@ static void sl_enter_if(sl_t *sl)
  * 正常转动每拍只走 0.025rad, 完全不受限; blend 期间最大 0.033rad 也不受限。
  * 而 17° 的噪声尖峰 (0.3rad) 会被削到 0.06rad, 电流冲击降到 1/5。 */
 #define SL_MAX_PHASE_STEP 0.06f
+#define SL_PHASE_CORRECTION_STEP 0.01f
+#define SL_DIRECT_TRACK_ELEC_HZ 2.0f
+#define SL_DIRECT_PHASE_STEP 0.006f
 
 void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 	     float nfo_elec_vel)
@@ -290,10 +321,17 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 		sl->ticks_f += dt;
 		sl->ticks++;
 		/* 固定矢量: 角度不动, 电角速度为 0. */
-		sl->angle = 0.0f;
+		sl->angle = sl->direct ? SL_DIRECT_ALIGN_PHASE_RAD : 0.0f;
 		sl->elec_vel = 0.0f;
-		if (sl->t_s >= sl->cfg.align_time_s)
-			sl_enter_if(sl);
+		if (sl->t_s >= sl->cfg.align_time_s) {
+			if (sl->direct) {
+				sl->state = SL_NFO;
+				sl->t_s = 0.0f;
+				sl->id_base = sl->cfg.align_current_a;
+			} else {
+				sl_enter_if(sl);
+			}
+		}
 		break;
 
 	case SL_IF_RAMP:
@@ -332,7 +370,8 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 				sl->angle_err = INFINITY;
 			}
 
-			if (nfo_valid && isfinite(nfo_elec_vel)) {
+			if (nfo_valid && isfinite(nfo_phase) &&
+			    isfinite(nfo_elec_vel)) {
 				/* 必须用有符号差值再平滑:
 				 * nfo_elec_vel 噪声 std≈128 rad/s, 若先取绝对值,
 				 * "平均绝对偏差" 恒为 ~114 rad/s (∝噪声std), 判据
@@ -376,7 +415,7 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 					 * 按 Δ*(1-k) 平滑收上去。 */
 					if (sl->cfg.angle_blend_ticks == 0U)
 						sl->angle = wrap_2pi(nfo_phase);
-				sl->elec_vel = nfo_elec_vel;
+					sl->elec_vel = nfo_elec_vel;
 					sl->hold_cnt = 0U;
 					sl->lost_cnt = 0U;
 					sl->nfo_ticks = 0U;
@@ -405,6 +444,32 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 	} break;
 
 	case SL_NFO:
+		sl->t_s += dt;
+		/* 零速时先按预定位播种的角度闭环。须在限时内按目标方向
+		 * 达到可观测速度，以免未起转时持续给堵转电流。 */
+		if (sl->direct && !sl->acquired) {
+			if (nfo_valid && isfinite(nfo_phase) &&
+			    isfinite(nfo_elec_vel))
+				sl->hold_cnt++;
+			else
+				sl->hold_cnt = 0U;
+			if (sl->hold_cnt >= sl->cfg.handover_hold) {
+				sl->acquired = true;
+				sl->hold_cnt = 0U;
+			} else if (sl->t_s >= SL_DIRECT_START_TIMEOUT_S) {
+				sl->state = SL_FAILED;
+				sl->status = SL_ERR_NO_LOCK;
+				break;
+			}
+			if (!sl->acquired && !nfo_valid && isfinite(nfo_phase) &&
+			    fabsf(nfo_elec_vel) <
+				SL_TWO_PI * SL_DIRECT_TRACK_ELEC_HZ) {
+				sl->elec_vel = 0.0f;
+				if (sl->nfo_ticks < UINT32_MAX)
+					sl->nfo_ticks++;
+				break;
+			}
+		}
 		/* 1) 数值有效性: 单拍异常不跳闸, 期间按上一拍电角速度惯性外推 */
 		if (!isfinite(nfo_phase) || !isfinite(nfo_elec_vel)) {
 			sl->angle = wrap_2pi(sl->angle + sl->elec_vel * dt);
@@ -419,7 +484,9 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 		 * isfinite 会继续把错误角度送去控制 (电流全落在 d 轴, 堵转发热)。
 		 * 接管后的前 SL_NFO_GRACE_S 秒豁免: 参考系切换会把磁链冲偏,
 		 * 那期间按质量判据会立刻跳闸; 稳定之后再启用。 */
-		if (((float)sl->nfo_ticks * dt > SL_NFO_GRACE_S) && !nfo_valid) {
+		if ((sl->acquired ||
+		     (!sl->direct && (float)sl->nfo_ticks * dt > SL_NFO_GRACE_S)) &&
+		    !nfo_valid) {
 			sl->angle = wrap_2pi(sl->angle + sl->elec_vel * dt);
 			if (++sl->lost_cnt >= sl->cfg.nfo_lost_hold) {
 				sl->state = SL_ABORTED;
@@ -428,7 +495,8 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 			break;
 		}
 		sl->lost_cnt = 0U;
-		sl->nfo_ticks++;
+		if (sl->nfo_ticks < UINT32_MAX)
+			sl->nfo_ticks++;
 		/* 参考系过渡: angle_blend_ticks=0 时立即跳到 NFO 帧,
 		 * 由 foc.c 在同一拍旋转 PI 积分保持电压矢量连续 */
 		{
@@ -436,6 +504,7 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 			float prev = sl->angle;
 			float target;
 			float d;
+			float phase_step_limit;
 
 			if (sl->cfg.angle_blend_ticks != 0U) {
 				k = (float)sl->nfo_ticks /
@@ -445,17 +514,20 @@ void sl_step(sl_t *sl, float dt, bool nfo_valid, float nfo_phase,
 			}
 			target = wrap_2pi(nfo_phase -
 					  sl->blend_off * (1.0f - k));
-			/* 相位限速: 削掉观测器速度尖峰造成的大跳变。
-			 * 取最短路径的增量, 避免 0/2π 卷绕被当成跳变。 */
+			/* 高速时给正常相位增量留出空间，只限制额外校正。 */
+			phase_step_limit = fmaxf(SL_MAX_PHASE_STEP,
+				fabsf(nfo_elec_vel) * dt +
+				SL_PHASE_CORRECTION_STEP);
+			if (sl->direct && !sl->acquired)
+				phase_step_limit = SL_DIRECT_PHASE_STEP;
 			d = wrap_pi(target - prev);
-			if (d > SL_MAX_PHASE_STEP)
-				d = SL_MAX_PHASE_STEP;
-			else if (d < -SL_MAX_PHASE_STEP)
-				d = -SL_MAX_PHASE_STEP;
+			if (d > phase_step_limit)
+				d = phase_step_limit;
+			else if (d < -phase_step_limit)
+				d = -phase_step_limit;
 			sl->angle = wrap_2pi(prev + d);
 		}
 		sl->elec_vel = nfo_elec_vel;
-		sl->t_s += dt;
 		sl->ticks_f += dt;
 		break;
 

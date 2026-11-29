@@ -558,8 +558,73 @@ static void test_handover_current_tapers(void)
 	assert(at_end < at_start);
 }
 
+static void test_phase_tracks_above_original_step_limit(void)
+{
+	sl_cfg_t cfg;
+	sl_t sl;
+	float phase = 0.0f;
+	const float speed = SL_TWO_PI * 14.0f * 15.0f;
+
+	sl_default_config(&cfg);
+	assert(sl_init(&sl, &cfg));
+	sl.state = SL_NFO;
+	for (unsigned int i = 0; i < 100U; i++) {
+		phase = fmodf(phase + speed * DT, SL_TWO_PI);
+		sl_step(&sl, DT, true, phase, speed);
+	}
+	assert(fabsf(remainderf(phase - sl.angle, SL_TWO_PI)) < 0.01f);
+}
+
+static void test_direct_start_tracks_both_directions(void)
+{
+	for (int direction = -1; direction <= 1; direction += 2) {
+		sl_cfg_t cfg;
+		sl_t sl;
+		const float speed = direction * 80.0f;
+		float phase;
+
+		sl_default_config(&cfg);
+		cfg.align_time_s = 2.0f * DT;
+		assert(sl_init(&sl, &cfg));
+		assert(sl_start_direct(&sl));
+		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		assert(sl.state == SL_ALIGN);
+		phase = sl.angle;
+		sl_step(&sl, DT, false, 0.0f, 0.0f);
+		assert(sl.state == SL_NFO);
+		assert(sl_id_ref(&sl) == cfg.align_current_a);
+		for (int i = 0; i < 100; ++i)
+			sl_step(&sl, DT, false, phase + 1.0f, 0.0f);
+		assert(!sl.acquired && sl.angle == phase);
+		for (uint32_t i = 0; i < cfg.handover_hold; ++i) {
+			phase += speed * DT;
+			sl_step(&sl, DT, true, phase, speed);
+		}
+		assert(sl.acquired && sl.elec_vel == speed);
+		assert(fabsf(remainderf(sl.angle - phase, SL_TWO_PI)) < 0.01f);
+	}
+}
+
+static void test_direct_start_times_out_without_lock(void)
+{
+	sl_cfg_t cfg;
+	sl_t sl;
+
+	sl_default_config(&cfg);
+	cfg.align_time_s = DT;
+	assert(sl_init(&sl, &cfg));
+	assert(sl_start_direct(&sl));
+	sl_step(&sl, DT, false, 0.0f, 0.0f);
+	for (uint32_t i = 0; i < (uint32_t)(2.0f / DT); ++i)
+		sl_step(&sl, DT, false, 0.0f, 0.0f);
+	assert(sl.state == SL_FAILED && sl.status == SL_ERR_NO_LOCK);
+}
+
 int main(void)
 {
+	test_direct_start_tracks_both_directions();
+	test_direct_start_times_out_without_lock();
+	test_phase_tracks_above_original_step_limit();
 	test_param_validation();
 	test_start_only_from_idle();
 	test_align_holds_angle();

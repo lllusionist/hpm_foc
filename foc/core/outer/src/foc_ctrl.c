@@ -2,7 +2,9 @@
 #include "config.h"
 #include "encoder.h"
 #include "foc_task.h"
+#include "nfo.h"
 #include "position_profile.h"
+#include "sensorless.h"
 #include <stdio.h>
 
 tController Controller;
@@ -21,12 +23,13 @@ tController Controller;
  * 速度纹波经 Iq 给定反馈到电流环，放大磁链和角度纹波。 */
 #define NFO_VEL_KP_SCALE (1.0f / 3.0f)
 #define NFO_VEL_KI_SCALE 0.30f
-#define NFO_VEL_RAMP_LIMIT_RPS_S 5.0f
-#define NFO_REVERSAL_VEL_RAMP_LIMIT_RPS_S NFO_VEL_RAMP_LIMIT_RPS_S
+#define NFO_REGEN_VOLTAGE_MARGIN_V 1.0f
 
 static bool friction_boost;
 static bool friction_ff_en = true;
 static bool nfo_reversal_was_active;
+static float nfo_reversal_ramp_direction;
+static float nfo_reversal_load_iq;
 static position_profile_t motion_profile;
 
 static void reset_position_profile(float position)
@@ -128,6 +131,8 @@ void CONTROLLER_reset(void)
 
 	Controller.vel_integrator = 0;
 	nfo_reversal_was_active = false;
+	nfo_reversal_ramp_direction = 0.0f;
+	nfo_reversal_load_iq = 0.0f;
 
 	friction_boost = false;
 
@@ -150,6 +155,9 @@ int CONTROLLER_set_op_mode(tControlMode mode)
 	float vbuf;
 	float ibuf;
 	float pbuf;
+
+	if (foc_sensorless_active() && !foc_sensorless_mode_allowed(mode))
+		return -1;
 
 	if (mode == CONTROL_MODE_POSITION_PROFILE &&
 	    Controller.ctrl_mode == CONTROL_MODE_POSITION_PROFILE)
@@ -358,11 +366,26 @@ void CONTROLLER_loop(void)
 	float vel_meas = encoder.vel; // rps
 	if (nfo_active)
 		vel_meas = foc_sensorless_speed_rps();
-	bool nfo_reversal_just_started =
-		nfo_reversal && !nfo_reversal_was_active;
 	bool nfo_reversal_just_ended =
 		!nfo_reversal && nfo_reversal_was_active;
 	nfo_reversal_was_active = nfo_reversal;
+	float velocity_target = CLAMP(Controller.input_velocity,
+		-Config.velocity_limit, Config.velocity_limit);
+	bool start_reversal_ramp = false;
+	if (!nfo_active || Controller.ctrl_mode != CONTROL_MODE_VELOCITY_RAMP ||
+	    velocity_target == 0.0f) {
+		nfo_reversal_ramp_direction = 0.0f;
+	} else if (nfo_reversal &&
+		   velocity_target * nfo_reversal_ramp_direction <= 0.0f) {
+		/* 从本拍实测速度开始，避免继承旧轨迹在零速附近的滞后。 */
+		nfo_reversal_ramp_direction = copysignf(1.0f, velocity_target);
+		float running_iq = FOC.Iq_filt * copysignf(1.0f, vel_meas);
+		nfo_reversal_load_iq = CLAMP(running_iq, 0.0f,
+			fminf(0.5f * Config.calib_current, Config.current_limit));
+		Controller.vel_setpoint = vel_meas;
+		start_reversal_ramp = true;
+	}
+	bool nfo_reversal_ramp = nfo_reversal_ramp_direction != 0.0f;
 	float vel_des = 0.0f;
 	bool nfo_settling = foc_sensorless_nfo_settling();
 
@@ -377,7 +400,7 @@ void CONTROLLER_loop(void)
 	} break;
 
 	case CONTROL_MODE_VELOCITY_RAMP: {
-		if (nfo_settling) {
+		if (nfo_settling && !nfo_reversal_ramp) {
 			/* override_idq 在 I-f 阶段一直把 vel_setpoint 跟到 I-f 频率。
 			 * 接管后保留该值 200ms，让速度 PI 维持接管转速，并暂停目标斜坡
 			 * 与加速度前馈。稳定期结束后再从这个给定平滑转向用户目标。 */
@@ -387,17 +410,21 @@ void CONTROLLER_loop(void)
 			    ABS(CTRL_PERIOD * Config.velocity_ramp_rate);
 			/* 从 I-f 接管速度转向低速给定时，急减速会把转子
 			 * 制动到观测下限以下。NFO 以较慢的轨迹跟踪新给定。 */
-			if (nfo_active) {
-				float nfo_ramp_rate = nfo_reversal ?
-					NFO_REVERSAL_VEL_RAMP_LIMIT_RPS_S :
-					NFO_VEL_RAMP_LIMIT_RPS_S;
+			if (nfo_active && !nfo_reversal_ramp) {
+				float ramp = foc_sensorless_nfo_acquiring() ?
+					SL_DIRECT_RAMP_LIMIT_RPS_S :
+					SL_VELOCITY_RAMP_LIMIT_RPS_S;
+
 				max_step_size = MIN(max_step_size,
-						     CTRL_PERIOD * nfo_ramp_rate);
+						    CTRL_PERIOD * ramp);
 			}
-			float full_step =
-			    Controller.input_velocity - Controller.vel_setpoint;
+			/* 换向保持同一斜率穿过零速，观测器提前重锁也不改变轨迹。 */
+			float goal = nfo_reversal_ramp ? velocity_target :
+				Controller.input_velocity;
+			float full_step = goal - Controller.vel_setpoint;
 			float step = CLAMP(full_step, -max_step_size, max_step_size);
-			Controller.vel_setpoint += step;
+			Controller.vel_setpoint = fabsf(full_step) <= max_step_size ?
+				goal : Controller.vel_setpoint + step;
 			Controller.cur_setpoint =
 			    Config.current_ff_gain * (step / CTRL_PERIOD);
 		}
@@ -476,9 +503,11 @@ void CONTROLLER_loop(void)
 		}
 
 		float v_err = vel_des - vel_meas;
-		if (nfo_reversal_just_started || nfo_reversal_just_ended) {
-			/* 桥接期间速度 PI 始终闭环。换向桥接开始和 NFO 重锁结束时，
-			 * 用实测 Iq 初始化积分项，避免角度源切换造成转矩阶跃。 */
+		if (start_reversal_ramp) {
+			/* 第一拍就按新速度误差制动，不延续旧方向的转矩。 */
+			Controller.vel_integrator = 0.0f;
+		} else if (nfo_reversal_just_ended) {
+			/* 重锁返回 NFO 时保持转矩连续。 */
 			Controller.vel_integrator = CLAMP(
 				FOC.Iq - iq_set - vel_kp * v_err,
 				-current_limit, current_limit);
@@ -513,14 +542,34 @@ void CONTROLLER_loop(void)
 		float ff =
 		    friction_boost ? Config.friction_break_a
 				   : Config.friction_move_a;
-		if (vel_des > FRICTION_FF_ENGAGE_VEL)
+		if (nfo_reversal_ramp && foc_sensorless_reversal_uses_encoder() &&
+		    Config.pole_pairs > 0) {
+			/* 进入零速区后，把原方向的运行电流幅值作为新方向
+			 * 的摩擦前馈。过零时补足静摩擦，重锁时由速度 PI 接续。 */
+			float low_speed = NFO_PLL_MIN_ELECTRICAL_HZ /
+				(float)Config.pole_pairs;
+			float crossing = CLAMP(1.0f +
+				nfo_reversal_ramp_direction * vel_meas / low_speed,
+				0.0f, 1.0f);
+			float reference_crossing = CLAMP(1.0f +
+				nfo_reversal_ramp_direction * vel_des / low_speed,
+				0.0f, 1.0f);
+			float near_zero = CLAMP(1.0f - av / low_speed, 0.0f, 1.0f);
+			float load_iq = fminf(nfo_reversal_load_iq *
+				(1.0f + 0.5f * near_zero), 0.5f * Config.calib_current);
+
+			ff += crossing * reference_crossing * load_iq;
+		}
+		float speed_for_ff = nfo_reversal_ramp ? velocity_target : vel_des;
+		if (speed_for_ff > FRICTION_FF_ENGAGE_VEL)
 			iq_set += ff;
-		else if (vel_des < -FRICTION_FF_ENGAGE_VEL)
+		else if (speed_for_ff < -FRICTION_FF_ENGAGE_VEL)
 			iq_set -= ff;
 	}
 
 	// 对齿槽补偿表相邻点线性插值。
-	if ((Controller.ctrl_mode >= CONTROL_MODE_VELOCITY_RAMP) &&
+	if (!nfo_active &&
+	    (Controller.ctrl_mode >= CONTROL_MODE_VELOCITY_RAMP) &&
 	    Config.anticogging_enable && Config.cogging_map_valid &&
 	    (foc_get_stage() != ANTICOGGING)) {
 		float fidx = (float)COGGING_MAP_NUM *
@@ -534,6 +583,22 @@ void CONTROLLER_loop(void)
 			   frac * (float)Config.cogging_map[i1];
 		iq_set += cg / COGGING_SCALE;
 	}
+
+	if (nfo_reversal_ramp && iq_set * vel_meas < 0.0f) {
+		/* 回馈抬高母线电压时，在过压保护点之前收小制动电流。 */
+		float headroom = (Config.protect_over_voltage - FOC.Vbus) /
+			NFO_REGEN_VOLTAGE_MARGIN_V;
+		float brake_limit = current_limit * CLAMP(headroom, 0.0f, 1.0f);
+		float limited_iq = CLAMP(iq_set, -brake_limit, brake_limit);
+
+		Controller.vel_integrator = CLAMP(
+			Controller.vel_integrator + (limited_iq - iq_set),
+			-current_limit, current_limit);
+		iq_set = limited_iq;
+	}
+	if (nfo_reversal_ramp && !nfo_reversal &&
+	    Controller.vel_setpoint == velocity_target)
+		nfo_reversal_ramp_direction = 0.0f;
 
 	FOC.Id_set = 0.0f;
 	FOC.Iq_set = CLAMP(iq_set, -current_limit, current_limit);

@@ -593,9 +593,9 @@ class MainWindow(QWidget):
 
     def _nfo_target_valid(self, target):
         cfg = self._device_config
-        direction = -1 if cfg.get("INV") else 1
-        return (cfg.get("PP", 0) >= 1 and abs(target) <= cfg.get("VLIM", 0)
-                and target * direction * cfg["PP"] >= 10.0)
+        speed = abs(target)
+        return (cfg.get("PP", 0) >= 1 and speed <= cfg.get("VLIM", 0)
+                and speed * cfg["PP"] >= 10.0)
 
     def _start_nfo(self, target):
         if self.send(CMD["getcfg"]) and self.send(CMD["get_status"]):
@@ -623,7 +623,7 @@ class MainWindow(QWidget):
         elif cfg.get("OP") != 1:
             error = "设备尚未确认速度模式，请失能后重新选择 NFO 无感"
         elif not self._nfo_target_valid(target):
-            error = "目标须匹配 I/f 启动方向，并位于 NFO 有效速度与固件限速之间"
+            error = "目标速度幅值须在 NFO 有效门限与固件限速之间"
         else:
             error = None
             if self.send(CMD["set_anticog"], 0.0):

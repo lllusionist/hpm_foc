@@ -2,6 +2,9 @@
 #include "config.h"
 
 #define ENCODER_TASK_PRIORITY 20U
+#define MT6835_ANGLE_BYTES 3U
+#define MT6835_STATUS_MASK 0x07U
+#define MT6835_CRC_POLY 0x07U
 
 volatile tEncoder encoder;
 
@@ -100,6 +103,9 @@ void ENCODER_init(void)
 	HPM_IOC->PAD[IOC_PAD_PC10].PAD_CTL =
 	    IOC_PAD_PAD_CTL_SR_SET(1) | IOC_PAD_PAD_CTL_SPD_SET(3);
 	HPM_IOC->PAD[IOC_PAD_PC12].FUNC_CTL = IOC_PC12_FUNC_CTL_SPI1_MISO;
+	/* A disconnected encoder should read high, not a valid zero frame. */
+	HPM_IOC->PAD[IOC_PAD_PC12].PAD_CTL |= IOC_PAD_PAD_CTL_PE_SET(1) |
+					    IOC_PAD_PAD_CTL_PS_SET(1);
 	HPM_IOC->PAD[IOC_PAD_PC12].PAD_CTL =
 	    IOC_PAD_PAD_CTL_SR_SET(1) | IOC_PAD_PAD_CTL_SPD_SET(3);
 	HPM_IOC->PAD[IOC_PAD_PC13].FUNC_CTL = IOC_PC13_FUNC_CTL_SPI1_MOSI;
@@ -191,22 +197,45 @@ static uint32_t encoder_align(uint32_t corrected)
 	return (uint32_t)aligned & ENCODER_MASK;
 }
 
+static bool encoder_frame_valid(const uint8_t *data)
+{
+	uint8_t crc = 0U;
+
+	if (data[MT6835_ANGLE_BYTES - 1U] & MT6835_STATUS_MASK)
+		return false;
+
+	for (uint8_t i = 0; i < MT6835_ANGLE_BYTES; i++) {
+		crc ^= data[i];
+		for (uint8_t bit = 0; bit < 8U; bit++) {
+			uint8_t feedback = (crc & 0x80U) ? MT6835_CRC_POLY : 0U;
+
+			crc = (uint8_t)((crc << 1) ^ feedback);
+		}
+	}
+	return crc == data[MT6835_ANGLE_BYTES];
+}
+
 /* 解析最新帧并更新位置与速度。 */
 void ENCODER_loop(void)
 {
 	uint32_t raw, corrected;
 	int32_t delta;
 	float period = 1.0f / (float)ENCODER_UPDATE_FREQ;
-	float count, pos_err;
+	float count, pos_err, phase, vel;
+	const uint8_t *data = &encoder_rx_buf[2];
 
 	if (!frame_ready)
 		return;
 	frame_ready = false;
 
+	if (!encoder_frame_valid(data)) {
+		encoder.bad_frame_cnt++;
+		return;
+	}
+
 	/* 21 位角度在高 21 位 */
-	raw = ((uint32_t)encoder_rx_buf[2] << 16) |
-	      ((uint32_t)encoder_rx_buf[3] << 8) |
-	      ((uint32_t)encoder_rx_buf[4] & 0xF8U);
+	raw = ((uint32_t)data[0] << 16) | ((uint32_t)data[1] << 8) |
+	      ((uint32_t)data[2] & 0xF8U);
 	encoder.raw = raw;
 
 	if (Config.encoder_dir == 1)
@@ -285,10 +314,8 @@ void ENCODER_loop(void)
 	count = (float)encoder.count_aligned;
 	/* 多圈机械位置，单位为转。 */
 	encoder.pos = (float)encoder.shadow_count / ENCODER_CPR_F;
-	encoder.phase =
-	    (float)((encoder.count_aligned * (uint32_t)Config.pole_pairs) &
-		    ENCODER_MASK) *
-	    (6.2831853f / ENCODER_CPR_F);
+	phase = (float)((encoder.count_aligned * (uint32_t)Config.pole_pairs) &
+			ENCODER_MASK) * (6.2831853f / ENCODER_CPR_F);
 
 	/* 将 PLL 位置误差归一化到最短单圈差值。 */
 	pos_err = count - encoder.pll_pos;
@@ -312,9 +339,13 @@ void ENCODER_loop(void)
 		encoder.pll_vel = 0;
 	}
 
-	encoder.vel = encoder.pll_vel / ENCODER_CPR_F;
-	encoder.phase_vel = encoder.vel * 6.2831853f * (float)Config.pole_pairs;
+	vel = encoder.pll_vel / ENCODER_CPR_F;
+	taskENTER_CRITICAL();
+	encoder.phase = phase;
+	encoder.vel = vel;
+	encoder.phase_vel = vel * 6.2831853f * (float)Config.pole_pairs;
 	encoder.phase_seq++;
+	taskEXIT_CRITICAL();
 }
 
 /* SPI 传输与上一帧处理重叠，按设定频率更新。 */

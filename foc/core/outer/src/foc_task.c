@@ -17,6 +17,20 @@ _Static_assert(ENCODER_HALF_TICKS == 2,
 	       "encoder half tick != 2: ENCODER_TASK_HZ or tick rate changed");
 
 static tFSM sFSM;
+enum {
+	ADC_TRIP_BUS_RANGE = 1U << 0,
+	ADC_TRIP_CURRENT_INVALID = 1U << 1,
+	ADC_TRIP_CURRENT_STALE = 1U << 2,
+	ADC_TRIP_VOLTAGE_STALE = 1U << 3,
+	ADC_TRIP_BUS_CURRENT_INVALID = 1U << 4,
+};
+/* 保留最近一次采样保护的来源，供状态字查询。 */
+static volatile uint32_t adc_trip_sources;
+
+uint32_t foc_adc_trip_sources(void)
+{
+	return adc_trip_sources;
+}
 
 #define HEARTBEAT_TIMEOUT_MS (500U)
 static volatile TickType_t s_last_heartbeat_tick;
@@ -234,17 +248,18 @@ static void foc_check_and_trip(void)
 	static uint32_t last_phase_seq;
 	static TickType_t last_seq_tick;
 	uint32_t fault = foc_protection_check();
+	uint32_t adc_sources = 0U;
 	float vbus = FOC.Vbus;
 	uint32_t frames;
 
 	if ((vbus <= 2.0f) || (vbus >= 70.0f))
-		fault |= FOC_FAULT_ADC;
+		adc_sources |= ADC_TRIP_BUS_RANGE;
 
 	/* 连续丢帧: adc.c 的计数在有效帧清零、无效帧自增, 必须任务直接读,
 	 * 不能依赖回调镜像 (回调只在有效帧被调用, 镜像恒为 0) */
 	FOC.adc_current_missed = adc_current_missed();
 	if (FOC.adc_current_missed >= 3U)
-		fault |= FOC_FAULT_ADC;
+		adc_sources |= ADC_TRIP_CURRENT_INVALID;
 
 	/* 按真实时间判停更: 任务补跑间隔只有几微秒, 按次数会误报 */
 	frames = FOC.adc_current_frames;
@@ -253,13 +268,17 @@ static void foc_check_and_trip(void)
 		last_change_tick = xTaskGetTickCount();
 	} else if ((xTaskGetTickCount() - last_change_tick) >
 		   pdMS_TO_TICKS(10)) {
-		fault |= FOC_FAULT_ADC;
+		adc_sources |= ADC_TRIP_CURRENT_STALE;
 	}
 
 	if (FOC.adc_voltage_missed >= 3U)
-		fault |= FOC_FAULT_ADC;
+		adc_sources |= ADC_TRIP_VOLTAGE_STALE;
 	if (FOC.adc_ibus_missed >= 3U)
+		adc_sources |= ADC_TRIP_BUS_CURRENT_INVALID;
+	if (adc_sources) {
+		adc_trip_sources = adc_sources;
 		fault |= FOC_FAULT_ADC;
+	}
 
 	/* 编码器停更检测: phase_seq 应每 400µs (2.5kHz) 递增,
 	 * 超过 5ms 没变说明 SPI/DMA 链路断了 */

@@ -22,6 +22,7 @@ bool foc_request_stage(tFSMState state);
 void foc_heartbeat_from_isr(void);
 uint32_t foc_heartbeat_count(void);
 uint32_t foc_heartbeat_age_ms(void);
+uint32_t foc_adc_trip_sources(void);
 void foc_request_fault_clear(void);
 /* 故障专用请求: 锁住请求槽防止 USB 覆盖 */
 void foc_fault_request(tFSMState state);
