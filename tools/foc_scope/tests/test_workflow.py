@@ -395,13 +395,36 @@ class TestNfoMode(unittest.TestCase):
     def test_encoder_speed_mode_uses_regular_enable(self):
         w = self.window
         w.mode_buttons[1].click()
+        w.ent_target.setText("5.000")
         w.btn_enable.click()
+        self.assertEqual(w.ent_target.text(), "0")
         self.submit_speed()
         self.assertEqual(self.tx.call_args_list, [
             call(CMD["opmode"], 1.0), call(CMD["enable"], None),
-            call(CMD["velocity"], 8.0),
+            call(CMD["velocity"], 0.0), call(CMD["velocity"], 8.0),
         ])
         self.assertFalse(w.mode_buttons[main_window.NFO_MODE].isEnabled())
+
+    def test_regular_enable_clears_torque_and_avoids_zeroing_position(self):
+        w = self.window
+        w.mode_buttons[0].click()
+        w.ent_target.setText("2.500")
+        self.tx.reset_mock()
+        w.btn_enable.click()
+        self.assertEqual(w.ent_target.text(), "0")
+        self.assertEqual(self.tx.call_args_list, [
+            call(CMD["enable"], None), call(CMD["torque"], 0.0),
+        ])
+        w.btn_disable.click()
+
+        w.mode_buttons[2].click()
+        w.ent_target.setText("1.200")
+        self.tx.reset_mock()
+        w.btn_enable.click()
+        self.assertEqual(w.ent_target.text(), "0")
+        self.assertEqual(self.tx.call_args_list, [
+            call(CMD["enable"], None),
+        ])
 
 
     def test_current_settings_use_device_values_and_request_readback(self):

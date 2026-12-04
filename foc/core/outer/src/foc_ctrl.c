@@ -261,11 +261,17 @@ void CONTROLLER_apply_pending(void)
 			Controller.ctrl_mode = mode;
 	}
 	CONTROLLER_reset();
-	Controller.input_current = Controller.input_current_buffer;
-	Controller.input_velocity = Controller.input_velocity_buffer;
-	if ((Controller.ctrl_mode == CONTROL_MODE_POSITION_FILTER) ||
-	    (Controller.ctrl_mode == CONTROL_MODE_POSITION_PROFILE))
-		Controller.input_position = Controller.input_position_buffer;
+	if (foc_sensorless_active()) {
+		Controller.input_current = Controller.input_current_buffer;
+		Controller.input_velocity = Controller.input_velocity_buffer;
+	} else {
+		/* 有感使能严格遵循"先设模式 -> 再使能 -> 再给目标": 清掉历史残留缓冲,
+		 * 防止上次(例如无感 8 rps)的给定在使能瞬间触发飞车;
+		 * 位置模式同步到当前对齐角度(CONTROLLER_reset 已置 input_position = th_meas). */
+		Controller.input_current_buffer = 0.0f;
+		Controller.input_velocity_buffer = 0.0f;
+		Controller.input_position_buffer = Controller.input_position;
+	}
 	Controller.target_reached = false;
 	taskEXIT_CRITICAL();
 }

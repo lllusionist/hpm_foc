@@ -99,6 +99,17 @@ class TestDataStore(unittest.TestCase):
         s.append(legacy)
         self.assertEqual(s.raw(target, 0, 1), (0, []))
 
+    def test_nfo_phase_wraps_to_zero_two_pi_for_display_alignment(self):
+        s = DataStore()
+        observer = index_of("nfo_phase")
+        frame = [0.0] * NCH
+        frame[observer] = -math.pi * 0.5
+        s.append(frame)
+        self.assertAlmostEqual(s.latest(observer), 1.5 * math.pi, places=5)
+        frame[observer] = 0.75
+        s.append(frame)
+        self.assertAlmostEqual(s.latest(observer), 0.75, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -226,7 +226,7 @@ class StepApp:
 
     def _finish_enable(self):
         self._command_job = None
-        if self.send_cmd(CMD["torque"], 0.0) and self.send_cmd(CMD["enable"]):
+        if self.send_cmd(CMD["enable"]) and self.send_cmd(CMD["torque"], 0.0):
             self._enable_requested = True
             self.state_lbl.configure(text="已请求使能（电流模式 0 A）")
         self._sync_controls()

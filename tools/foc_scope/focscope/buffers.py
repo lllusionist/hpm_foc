@@ -11,6 +11,7 @@ from array import array
 from .channels import NCH, index_of
 
 _CONTROL_PHASE = index_of("control_phase")
+_NFO_PHASE = index_of("nfo_phase")
 _SENSORLESS_STATE = index_of("sl_state")
 _IF_DRIVE_STATES = (2, 3)  # SL_IF_RAMP, SL_HANDOVER
 
@@ -53,6 +54,9 @@ class DataStore:
             if not math.isfinite(val):
                 self.bufs[c].append(math.nan)
                 continue
+            # 固件 NFO 内部角范围为 [-π, π), 波形显示统一折算到 [0, 2π) 与电角度对齐
+            if c == _NFO_PHASE:
+                val %= math.tau
             self.bufs[c].append(val)
             if val < self.st_min[c]:
                 self.st_min[c] = val

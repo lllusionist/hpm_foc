@@ -1247,6 +1247,11 @@ class MainWindow(QWidget):
             return
         if self.send(CMD["enable"]):
             self._set_enable_requested(True)
+            if self._mode is not None:
+                # 严格按 "先设模式 -> 再使能 -> 再给目标" 启动: 使能后清零残留目标
+                self._apply_target(self._mode)
+                if self._target_key in ("torque", "velocity"):
+                    self.send(CMD[self._target_key], 0.0)
             self.statusbar.flash("已发送使能请求")
         else:
             self.btn_enable.setChecked(self._enable_requested)

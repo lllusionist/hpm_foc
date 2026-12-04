@@ -207,6 +207,26 @@ static void vofa_snapshot(float *d)
 	float pos_actual = (float)encoder.count_aligned * (M_2PI / ENCODER_CPR_F);
 	float pos_target = NAN;
 	float pos_error = NAN;
+	/* 有感运行时电流环实际采用经同步延迟补偿的 20kHz 外推角 control_phase,
+	 * 避免原始 2.5kHz 编码器采样滞后造成波形与 NFO 差 ~0.4 rad. */
+	float phase = encoder.phase;
+	float nfo_phase = FOC.nfo_phase;
+
+	if (FOC.is_armed && (foc_get_stage() == RUN) &&
+	    !foc_sensorless_active() && isfinite(FOC.control_phase))
+		phase = FOC.control_phase;
+	if (isfinite(phase)) {
+		while (phase < 0.0f)
+			phase += M_2PI;
+		while (phase >= M_2PI)
+			phase -= M_2PI;
+	}
+	if (isfinite(nfo_phase)) {
+		while (nfo_phase < 0.0f)
+			nfo_phase += M_2PI;
+		while (nfo_phase >= M_2PI)
+			nfo_phase -= M_2PI;
+	}
 
 	if (FOC.is_armed && foc_get_stage() == RUN) {
 		if (Controller.ctrl_mode == CONTROL_MODE_POSITION_FILTER)
@@ -239,7 +259,7 @@ static void vofa_snapshot(float *d)
 	d[11] = FOC.saturated ? 1.0f : 0.0f; /* 电压饱和标志 */
 	d[12] = FOC.Vd_out;		     /* d 轴指令电压 (V) */
 	d[13] = FOC.Vq_out;		     /* q 轴指令电压 (V) */
-	d[14] = encoder.phase;		     /* 电角度 (rad) */
+	d[14] = phase;			     /* 电角度 (rad) */
 	d[15] = encoder.phase_vel;	     /* 电角速度 (rad/s) */
 	d[16] = FOC.isum;		     /* 三相电流和 (A), 恒应≈0 */
 	d[17] = FOC.Va;			     /* A 相电压 (V) */
@@ -250,7 +270,7 @@ static void vofa_snapshot(float *d)
 	d[22] = pos_target;		     /* 机械目标角 (rad) */
 	d[23] = pos_actual;		     /* 机械实际角 (rad) */
 	d[24] = pos_error;		     /* 跟随误差 (rad) */
-	d[25] = FOC.nfo_phase;	     /* NFO+PLL 估算电角度 (rad) */
+	d[25] = nfo_phase;		     /* NFO+PLL 估算电角度 (rad) */
 	d[26] = FOC.nfo_phase_vel;	 /* NFO+PLL 估算电角速度 (rad/s) */
 	d[27] = FOC.nfo_phase_error;	 /* NFO角度减编码器角度 (rad) */
 	d[28] = FOC.nfo_flux;	     /* NFO估算磁链幅值 (Wb) */

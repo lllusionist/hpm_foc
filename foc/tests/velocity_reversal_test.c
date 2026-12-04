@@ -14,9 +14,10 @@ static bool reversal_bridge;
 static bool encoder_bridge;
 static bool if_handover;
 static bool direct_acquiring;
+static bool sensorless_mode_active = true;
 
 tFSMState foc_get_stage(void) { return RUN; }
-bool foc_sensorless_active(void) { return true; }
+bool foc_sensorless_active(void) { return sensorless_mode_active; }
 bool foc_sensorless_nfo_active(void) { return true; }
 bool foc_sensorless_nfo_after_if(void) { return if_handover; }
 bool foc_sensorless_nfo_acquiring(void) { return direct_acquiring; }
@@ -291,6 +292,7 @@ static void check_unlocked_nfo_speed_start(float direction)
 static void check_pending_mode_keeps_start_target(tControlMode mode)
 {
 	prepare(1.0f);
+	sensorless_mode_active = true;
 	Config.current_ramp_rate = 200.0f;
 	Controller.ctrl_mode = mode == CONTROL_MODE_CURRENT_RAMP ?
 		CONTROL_MODE_VELOCITY_RAMP : CONTROL_MODE_CURRENT_RAMP;
@@ -305,6 +307,31 @@ static void check_pending_mode_keeps_start_target(tControlMode mode)
 	assert(!Controller.op_mode_pending);
 	assert(Controller.input_current == -3.0f);
 	assert(Controller.input_velocity == -8.0f);
+}
+
+static void check_sensored_enable_clears_stale_targets(tControlMode mode)
+{
+	prepare(1.0f);
+	sensorless_mode_active = false;
+	encoder.count_aligned = 1024;
+	Controller.ctrl_mode = CONTROL_MODE_CURRENT_RAMP;
+	Controller.op_mode_req = mode;
+	Controller.op_mode_pending = true;
+	Controller.input_current_buffer = 3.5f;
+	Controller.input_velocity_buffer = 8.0f;
+	Controller.input_position_buffer = 2.5f;
+
+	CONTROLLER_apply_pending();
+	assert(Controller.ctrl_mode == (int)mode);
+	assert(Controller.input_current == 0.0f);
+	assert(Controller.input_current_buffer == 0.0f);
+	assert(Controller.input_velocity == 0.0f);
+	assert(Controller.input_velocity_buffer == 0.0f);
+	float expected_pos =
+		(float)encoder.count_aligned * (6.2831853f / ENCODER_CPR_F);
+	assert(fabsf(Controller.input_position - expected_pos) < 1e-5f);
+	assert(fabsf(Controller.input_position_buffer - expected_pos) < 1e-5f);
+	sensorless_mode_active = true;
 }
 
 int main(void)
@@ -327,5 +354,8 @@ int main(void)
 	check_unlocked_nfo_speed_start(-1.0f);
 	check_pending_mode_keeps_start_target(CONTROL_MODE_CURRENT_RAMP);
 	check_pending_mode_keeps_start_target(CONTROL_MODE_VELOCITY_RAMP);
+	check_sensored_enable_clears_stale_targets(CONTROL_MODE_CURRENT_RAMP);
+	check_sensored_enable_clears_stale_targets(CONTROL_MODE_VELOCITY_RAMP);
+	check_sensored_enable_clears_stale_targets(CONTROL_MODE_POSITION_FILTER);
 	return 0;
 }
