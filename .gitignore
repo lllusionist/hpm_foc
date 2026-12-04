@@ -48,6 +48,7 @@ Thumbs.db
 *.swp
 *.swo
 *~
+~$*
 *.lnk
 
 # ===== Python =====

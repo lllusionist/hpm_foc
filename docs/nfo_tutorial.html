@@ -1,0 +1,1243 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HPM5E31 FOC 工程 · 给嵌入式工程师的无刷电机与 NFO 循序渐进指南</title>
+<style>
+:root{
+  color-scheme:light;
+  --paper:#f4f7f9;
+  --white:#fff;
+  --ink:#172632;
+  --muted:#455d6d;
+  --line:#d3e0e6;
+  --teal:#006964;
+  --teal-soft:#258b84;
+  --tint:#e9f4f2;
+  --warn-bg:#fff8e6;
+  --warn-bd:#d99a26;
+  --navy:#132d3c;
+  --mono:Consolas,"Cascadia Mono",monospace;
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:18px}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.75 "Microsoft YaHei UI","PingFang SC",system-ui,sans-serif}
+a{color:var(--teal);text-underline-offset:3px}
+a:focus-visible,summary:focus-visible,input:focus-visible,button:focus-visible{outline:3px solid var(--teal-soft);outline-offset:3px}
+code,pre{font-family:var(--mono)}
+p,ol,ul{margin:.7rem 0 1rem}
+h1,h2,h3,h4{line-height:1.34}
+h1{font-size:clamp(2rem,5vw,3.35rem);margin:0 0 .7rem;max-width:25em}
+h2{font-size:1.75rem;margin:.2rem 0 1rem;color:#14424c}
+h3{font-size:1.22rem;margin:1.65rem 0 .6rem;color:#163d49}
+h4{font-size:1.03rem;margin:1.25rem 0 .45rem;color:#1f4855}
+article>section{padding:2.35rem 0;border-bottom:1px solid var(--line)}
+article>section:first-child{padding-top:0}
+
+.hero{background:var(--navy);color:#f7fbfd;padding:2.8rem max(5vw,20px) 2.5rem}
+.hero p{max-width:58em;color:#d6e7ee;margin:.8rem 0 0}
+.hero .tag{display:inline-block;margin-bottom:.55rem;color:#a6e7d7;font-weight:650;letter-spacing:.02em}
+.roadmap{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:1.5rem 0 0;padding:0;list-style:none}
+.roadmap li{background:rgba(255,255,255,.08);border:1px solid rgba(166,231,215,.25);border-radius:7px;padding:.75rem .9rem;font-size:.9rem;color:#e9f4f8}
+.roadmap strong{display:block;color:#a6e7d7;margin-bottom:.2rem}
+
+.layout{max-width:1380px;margin:auto;display:grid;grid-template-columns:232px minmax(0,1fr);gap:40px;padding:34px max(4vw,18px) 70px}
+nav{position:sticky;align-self:start;top:18px;max-height:calc(100vh - 36px);overflow:auto;padding-right:10px}
+nav .nav-group{display:block;color:#14424c;font-weight:700;font-size:.82rem;letter-spacing:.04em;margin:1.05rem 0 .35rem;padding-top:.5rem;border-top:1px solid var(--line)}
+nav .nav-group:first-child{margin-top:0;padding-top:0;border-top:none}
+nav a{display:block;text-decoration:none;color:#305064;padding:.24rem .35rem;border-radius:4px;font-size:.9rem}
+nav a:hover{background:#e4eef2;text-decoration:none;color:#0e3842}
+article{min-width:0}
+.stage-pill{display:inline-block;font-size:.78rem;font-weight:700;letter-spacing:.03em;padding:.18rem .6rem;border-radius:999px;background:var(--tint);color:var(--teal);border:1px solid #b8dbd5;margin-bottom:.35rem}
+
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(142px,1fr));gap:8px;margin:1rem 0 1.25rem;list-style:none;padding:0}
+.flow li{border:1px solid var(--line);border-top:3px solid #459a95;border-radius:5px;background:var(--white);padding:.65rem .7rem;font-weight:650}
+.flow small{display:block;color:var(--muted);font-weight:500;margin-top:.2rem}
+
+.note{border-left:4px solid #459a95;background:var(--tint);padding:.8rem .95rem;margin:1rem 0;border-radius:0 6px 6px 0}
+.note p{margin:0}.note p+p{margin-top:.45rem}
+.warn{border-left:4px solid var(--warn-bd);background:var(--warn-bg);padding:.8rem .95rem;margin:1rem 0;border-radius:0 6px 6px 0}
+.warn p{margin:0}.warn p+p{margin-top:.45rem}
+.bridge{border:1px solid #bdd8d4;background:#f7fbfa;border-radius:7px;padding:.75rem .95rem;margin:.9rem 0 1.1rem;font-size:.95rem}
+.bridge strong{color:var(--teal)}
+
+.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.17fr);gap:14px;align-items:start;margin:.8rem 0 1.15rem}
+.eq{overflow:auto;border:1px solid var(--line);border-radius:6px;background:#eef4f6;padding:.72rem .85rem;margin:.65rem 0;font:14px/1.8 var(--mono);white-space:pre;tab-size:4}
+.pair>.eq,.pair>.codebox{margin:0}
+
+.codebox{border:1px solid #254655;border-radius:7px;overflow:hidden;margin:.7rem 0 1.15rem;background:#152e3b}
+.codebox header{display:flex;gap:.6rem;flex-wrap:wrap;justify-content:space-between;background:#21404e;color:#e3f1f8;padding:.42rem .8rem;font-size:.83rem}
+.codebox header span{white-space:nowrap}
+.codebox a{color:#a3eee1}
+.codebox pre{color:#e8f2f7;margin:0;padding:.72rem .6rem;overflow:auto;font-size:12.5px;line-height:1.55;tab-size:4}
+.codeline{display:block;min-height:1.55em}
+.ln{display:inline-block;width:3.8em;text-align:right;color:#a6c1cf;margin-right:.9em;user-select:none}
+
+.tablebox{overflow:auto;margin:.8rem 0 1.1rem}
+table{width:100%;border-collapse:collapse;background:var(--white);font-size:.93rem}
+th,td{padding:.48rem .68rem;vertical-align:top;border:1px solid var(--line);text-align:left}
+th{color:#214955;background:#eaf1f3}
+td code{overflow-wrap:anywhere}
+.steps td:first-child{white-space:nowrap;text-align:center;width:3.2em}
+.steps td:nth-child(2){min-width:8.5em}
+.steps td:last-child{min-width:8em}
+.steps .expr{white-space:pre-wrap;font:13px/1.62 var(--mono);overflow-wrap:anywhere}
+.steps tbody tr:nth-child(2n){background:#f3f7f8}
+
+.muted{color:var(--muted)}
+details{border:1px solid var(--line);border-radius:8px;padding:.7rem .95rem;background:var(--white);margin:.95rem 0}
+summary{cursor:pointer;font-weight:650;color:var(--teal)}
+details>p{margin-top:.65rem}
+.advanced-guide{padding:1rem}.advanced-guide>summary{font-size:1.1rem}
+.appendix-links{display:flex;flex-wrap:wrap;gap:.45rem 1rem;margin:1rem 0}
+.plain-step{margin:.85rem 0 1.1rem;padding-left:1.5rem}
+.plain-step li{margin:.5rem 0}
+.intro{border:1px solid var(--line);border-radius:8px;background:var(--white);padding:.85rem 1rem;margin:1rem 0 1.2rem}
+.intro h3{margin:.1rem 0 .55rem}
+.intro p:last-child,.intro ol:last-child{margin-bottom:.15rem}
+.jumpbar{display:flex;flex-wrap:wrap;gap:.5rem 1.1rem;margin:1rem 0 1.2rem}
+
+.svg-card{border:1px solid var(--line);border-radius:8px;background:var(--white);padding:.9rem 1rem;margin:1rem 0 1.2rem}
+.svg-card figcaption{font-size:.86rem;color:var(--muted);margin-top:.5rem}
+.svg-card svg{display:block;width:100%;height:auto}
+
+.widget{border:1px solid #b8d3d0;border-radius:9px;background:var(--white);padding:1rem 1.1rem;margin:1.1rem 0 1.35rem;box-shadow:0 2px 8px rgba(19,45,60,.04)}
+.widget-head{display:flex;flex-wrap:wrap;gap:.6rem;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:.6rem;margin-bottom:.85rem}
+.widget-head strong{color:#14424c;font-size:1.02rem}
+.widget-controls{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin:.5rem 0 .85rem}
+.widget-controls label{display:flex;align-items:center;gap:8px;font-size:.9rem;font-weight:600;color:#214955}
+.widget-controls input[type=number]{width:102px;padding:.28rem .45rem;border:1px solid #b5cad3;border-radius:5px;font:13.5px var(--mono)}
+.widget-controls input[type=range]{width:170px;accent-color:var(--teal)}
+.btn{appearance:none;border:1px solid #258b84;background:var(--tint);color:var(--teal);font:600 13px/1.2 inherit;padding:.42rem .75rem;border-radius:5px;cursor:pointer}
+.btn:hover{background:#d7ece8}
+.btn.primary{background:var(--teal);color:#fff}
+.btn.primary:hover{background:#00534f}
+.readout-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:.75rem}
+.readout{background:#f3f7f9;border:1px solid var(--line);border-radius:6px;padding:.5rem .65rem}
+.readout small{display:block;color:var(--muted);font-size:.78rem}
+.readout code{font-size:.95rem;font-weight:700;color:#132d3c}
+.canvas-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.canvas-box{border:1px solid var(--line);border-radius:7px;background:#fafcfd;padding:.5rem}
+.canvas-box canvas{display:block;width:100%;height:auto}
+.canvas-box div{text-align:center;font-size:.83rem;color:var(--muted);margin-top:.3rem}
+
+.beginner p,.beginner .plain-step,.beginner details ul{max-width:60em}
+main,.pair>*{min-width:0}
+
+@media(max-width:1000px){
+  .layout{grid-template-columns:180px minmax(0,1fr);gap:22px}
+  .pair{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:700px){
+  .hero{padding:2rem 18px}
+  .layout{display:block;padding-top:18px}
+  nav{position:static;max-height:none;columns:2;border-bottom:1px solid var(--line);padding:0 0 14px;margin:0 0 24px}
+  nav .nav-group{column-span:all}
+  nav a{break-inside:avoid}
+  .flow{grid-template-columns:repeat(2,minmax(0,1fr))}
+  h2{font-size:1.42rem}
+  .beginner :is(h2,p,li,td) code,.codebox header a{overflow-wrap:anywhere}
+  .advanced-guide{padding:.7rem}
+  .steps{table-layout:fixed}
+  .steps th,.steps td{padding:.32rem .44rem}
+  .steps th:first-child{width:2.2em}
+  .steps th:nth-child(2){width:26%}
+  .steps th:last-child{width:28%}
+  .steps td:nth-child(2){overflow-wrap:anywhere}
+  .steps .expr{font-size:12px}
+}
+@media print{
+  body{background:#fff;font-size:11pt}
+  .layout{display:block;padding:10px}
+  .hero{background:#fff;color:#000;padding:10px}
+  .hero p,.hero .tag,.roadmap li{color:#222}
+  nav,.widget-controls{display:none}
+  .pair{display:block}
+  .codebox pre{color:#000;background:#f4f6f6;white-space:pre-wrap}
+  .codebox header,.codebox a,.ln{color:#222;background:#eaf0f0}
+  .eq{white-space:pre-wrap}
+  h2,h3,summary{break-after:avoid}
+  tr{break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<header class="hero">
+  <span class="tag">HPM5E31 FOC 固件 · 给嵌入式工程师的无刷电机与无感算法精读</span>
+  <h1>从嵌入式直觉出发<br>一步步读懂 FOC 与磁链观测器</h1>
+  <p>你已经熟悉定时器、PWM、ADC、中断和基础 C 代码，只是没调过电机。这份教程不要求任何电机控制前置知识：我们沿着 <strong>50 µs 中断里数据的真实流动顺序</strong>，用同一组算例从 ADC 码值一路手算到转子角度与实机调机。</p>
+  <ul class="roadmap" aria-label="四个学习阶段">
+    <li><strong>阶段一 · 00–02 章｜建立直觉</strong>为什么不能直接用三相写 PI？把电机想成磁场和弹簧，用交互演示看懂坐标变换。</li>
+    <li><strong>阶段二 · 03–05 章｜嵌入式的眼睛和手</strong>ADC 采样变电流、PI 变 SVPWM、死区补偿、影子寄存器时序与电压重建。</li>
+    <li><strong>阶段三 · 06–07 章｜NFO 核心算法</strong>用“磁链圆”替代纯积分漂移，逐行读懂 NFO 观测器与 PLL 锁相环。</li>
+    <li><strong>阶段四 · 08–10 章｜起转、交接与调机</strong>静止无反电势怎么启动、I/f 怎么无缝交接、上位机波形怎么看、出了故障查哪几条线。</li>
+  </ul>
+</header>
+
+<div class="layout">
+<nav aria-label="教程目录">
+  <span class="nav-group">阶段一 · 建立直觉</span>
+  <a href="#primer">00 用嵌入式思维看 FOC 全局</a>
+  <a href="#lesson-start">01 电机为什么需要知道角度</a>
+  <a href="#lesson-coords">02 abc → αβ → dq 坐标变换</a>
+
+  <span class="nav-group">阶段二 · 采样与输出</span>
+  <a href="#lesson-current">03 眼睛：从 ADC 码算出电流</a>
+  <a href="#lesson-duty">04 手脚：PI、SVPWM 与死区</a>
+  <a href="#lesson-voltage">05 观测器的电压与时序配对</a>
+
+  <span class="nav-group">阶段三 · 核心算法</span>
+  <a href="#lesson-nfo">06 核心：磁链圆与 NFO 精读</a>
+  <a href="#lesson-pll">07 PLL 怎样跟出角度与速度</a>
+
+  <span class="nav-group">阶段四 · 工程与调机</span>
+  <a href="#lesson-startup">08 静止怎么起转与转动确认</a>
+  <a href="#lesson-handoff">09 I/f 怎样平稳交给 NFO</a>
+  <a href="#lesson-wave">10 新手看波形与故障排查</a>
+
+  <span class="nav-group">进阶推导与源码</span>
+  <a href="#advanced-guide">A01–A10 完整推导与源码</a>
+</nav>
+
+<main>
+<article class="beginner" aria-label="循序渐进正文">
+
+<!-- ==================== 00 ==================== -->
+<section id="primer">
+<span class="stage-pill">阶段一 · 建立直觉</span>
+<h2>00　读前先对暗号：用嵌入式思维看懂 FOC 全局</h2>
+<p>如果你做过单片机开发（点灯、定时器 PWM、ADC 采样、串口/DMA），那么你离读懂这份无刷电机固件其实只差一层窗户纸。电机控制听起来名词吓人，但从 MCU 的视角看，它本质上就是一个<strong>每 50 µs 跑一次的定时中断服务程序（ISR）</strong>。</p>
+
+<div class="bridge">
+  <strong>给嵌入式工程师的“翻译对照”：</strong>
+  <ul>
+    <li><strong>传感器输入（眼睛）：</strong> 3 路 ADC 同步采相电流 <code>Ia, Ib, Ic</code>（外加可选的 3 路相电压 ADC 与母线电压 <code>Vbus</code>）。</li>
+    <li><strong>执行器输出（手脚）：</strong> 3 路互补 PWM 比较寄存器（<code>dtc_a, dtc_b, dtc_c</code>），控制三相半桥 MOSFET 的开关占空比。</li>
+    <li><strong>控制周期（节拍）：</strong> PWM 载波频率 <code>20 kHz</code>，所以一拍就是 <code>T = 1 / 20000 = 50 µs</code>。本文所有“这一拍”、“下一拍”指的都是这 50 µs。</li>
+  </ul>
+</div>
+
+<h3>50 µs 中断里，代码到底按什么顺序跑？</h3>
+<p>每次 PWM 周期重载后，硬件触发 ADC 采样，接着 CPU 跳进 <code>foc_adc_callback()</code>。下面这张全景图就是一整拍的真实顺序——整篇教程的第 03 到第 09 章，就是把这 8 个方框逐个拆开。</p>
+
+<figure class="svg-card">
+  <svg viewBox="0 0 920 230" role="img" aria-label="20kHz 电流环中断执行顺序全景图">
+    <defs>
+      <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#006964"/>
+      </marker>
+    </defs>
+    <rect x="8" y="8" width="904" height="214" rx="10" fill="#f7fbfc" stroke="#d3e0e6"/>
+    <text x="24" y="34" font-size="13" font-weight="700" fill="#132d3c">foc_adc_callback() · 每 50 µs 执行一轮（上排：读状态与选角 → 下排：观测器与发 PWM）</text>
+
+    <!-- Row 1 -->
+    <rect x="24" y="52" width="190" height="58" rx="6" fill="#fff" stroke="#459a95" stroke-width="1.6"/>
+    <text x="119" y="75" text-anchor="middle" font-size="13" font-weight="700" fill="#14424c">① 硬件采样触发</text>
+    <text x="119" y="96" text-anchor="middle" font-size="11.5" fill="#455d6d">ADC 读入三相原始码 Ia/Ib/Ic</text>
+    <line x1="214" y1="81" x2="246" y2="81" stroke="#006964" stroke-width="2" marker-end="url(#arr)"/>
+
+    <rect x="252" y="52" width="195" height="58" rx="6" fill="#fff" stroke="#459a95" stroke-width="1.6"/>
+    <text x="349" y="75" text-anchor="middle" font-size="13" font-weight="700" fill="#14424c">② 状态机选控制角 (08–09章)</text>
+    <text x="349" y="96" text-anchor="middle" font-size="11.5" fill="#455d6d">读上一拍的 NFO，决定用哪个角</text>
+    <line x1="447" y1="81" x2="479" y2="81" stroke="#006964" stroke-width="2" marker-end="url(#arr)"/>
+
+    <rect x="485" y="52" width="195" height="58" rx="6" fill="#fff" stroke="#459a95" stroke-width="1.6"/>
+    <text x="582" y="75" text-anchor="middle" font-size="13" font-weight="700" fill="#14424c">③ 电流转两轴 (03章)</text>
+    <text x="582" y="96" text-anchor="middle" font-size="11.5" fill="#455d6d">减零点 × 比例 → Clarke 得 iα,iβ</text>
+    <line x1="680" y1="81" x2="712" y2="81" stroke="#006964" stroke-width="2" marker-end="url(#arr)"/>
+
+    <rect x="718" y="52" width="178" height="58" rx="6" fill="#fff" stroke="#459a95" stroke-width="1.6"/>
+    <text x="807" y="75" text-anchor="middle" font-size="13" font-weight="700" fill="#14424c">④ 配对上拍电压 (05章)</text>
+    <text x="807" y="96" text-anchor="middle" font-size="11.5" fill="#455d6d">取 applied 电压，混合/去偏置</text>
+
+    <!-- Connector row 1 to row 2 -->
+    <path d="M 807 110 L 807 130 L 119 130 L 119 144" fill="none" stroke="#006964" stroke-width="2" marker-end="url(#arr)"/>
+
+    <!-- Row 2 -->
+    <rect x="24" y="148" width="190" height="58" rx="6" fill="#e9f4f2" stroke="#006964" stroke-width="1.8"/>
+    <text x="119" y="171" text-anchor="middle" font-size="13" font-weight="700" fill="#006964">⑤ NFO 与 PLL 估算 (06–07章)</text>
+    <text x="119" y="192" text-anchor="middle" font-size="11.5" fill="#172632">更新磁链、算出新角度供下一拍用</text>
+    <line x1="214" y1="177" x2="246" y2="177" stroke="#006964" stroke-width="2" marker-end="url(#arr)"/>
+
+    <rect x="252" y="148" width="195" height="58" rx="6" fill="#fff" stroke="#459a95" stroke-width="1.6"/>
+    <text x="349" y="171" text-anchor="middle" font-size="13" font-weight="700" fill="#14424c">⑥ Park 变换与电流 PI (04章)</text>
+    <text x="349" y="192" text-anchor="middle" font-size="11.5" fill="#455d6d">iα,iβ → Id,Iq → PI 算出 Vd,Vq</text>
+    <line x1="447" y1="177" x2="479" y2="177" stroke="#006964" stroke-width="2" marker-end="url(#arr)"/>
+
+    <rect x="485" y="148" width="195" height="58" rx="6" fill="#fff" stroke="#459a95" stroke-width="1.6"/>
+    <text x="582" y="171" text-anchor="middle" font-size="13" font-weight="700" fill="#14424c">⑦ SVPWM 与死区补偿 (04章)</text>
+    <text x="582" y="192" text-anchor="middle" font-size="11.5" fill="#455d6d">反 Park → 比较值 dtc_a/b/c</text>
+    <line x1="680" y1="177" x2="712" y2="177" stroke="#006964" stroke-width="2" marker-end="url(#arr)"/>
+
+    <rect x="718" y="148" width="178" height="58" rx="6" fill="#fff" stroke="#459a95" stroke-width="1.6"/>
+    <text x="807" y="171" text-anchor="middle" font-size="13" font-weight="700" fill="#14424c">⑧ 存电压 &amp; 写寄存器 (05章)</text>
+    <text x="807" y="192" text-anchor="middle" font-size="11.5" fill="#455d6d">写 pending 电压 + 写 PWM CCR</text>
+  </svg>
+  <figcaption>注意一个初学者最容易忽略的顺序：第 ② 步用的控制角，是<strong>上一拍</strong>第 ⑤ 步算完存下的结果；而这一拍第 ⑧ 步算出的 PWM，要等到<strong>下一拍</strong>才真正通电生效。</figcaption>
+</figure>
+
+<h3>这台示例电机的四个核心常数</h3>
+<p>全文所有算例都采用同一台 5210 量级电机参数，数字之间前后咬合，拿计算器就能一拍接一拍核对：</p>
+<div class="tablebox"><table class="steps">
+<thead><tr><th>常数</th><th>数值</th><th>为什么重要（工程直觉）</th></tr></thead>
+<tbody>
+<tr><td>PWM 频率 / 周期 <code>T</code></td><td class="expr">20 kHz / 50 µs</td><td>即 <code>0.000050 s</code>。注意：<code>foc/core/inner/inc/tim.h</code> 第 18–19 行从这个宏派生了全工程所有周期和积分步长。</td></tr>
+<tr><td>极对数 <code>p</code></td><td class="expr">14</td><td>轴机械转 1 圈，磁场电角度转 14 圈：<code>θe = 14 · θm</code>。</td></tr>
+<tr><td>3000 rpm 时的电频率</td><td class="expr">700 Hz</td><td><code>(3000/60) × 14 = 700 Hz</code>。此时 1 个电周期只有 <code>20000 / 700 ≈ 28.6</code> 拍——正是为了减少高电频离散误差，NFO 才要用梯形积分。</td></tr>
+<tr><td>电机三参数 <code>R, L, ψf</code></td><td class="expr">0.020 Ω / 6 µH / 650 µWb</td><td>由上电自动标定测出。<code>ψf</code>（也写为 <code>λ</code>）代表转子永磁体的“磁铁强度”，<code>1 µWb = 10⁻⁶ Wb = 10⁻⁶ V·s</code>。</td></tr>
+</tbody></table></div>
+
+<div class="codebox"><header><a href="../foc/core/inner/inc/tim.h">foc/core/inner/inc/tim.h</a><span>18–19 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">18</span>#define PWM_FREQ_HZ (20000U) /* 载波频率 */</span><span class="codeline"><span class="ln" aria-hidden="true">19</span>#define CURRENT_MEASURE_PERIOD (float)(1.0f / (float)PWM_FREQ_HZ)</span></code></pre></div>
+
+<details><summary>速查字典：文中出现的符号与 C 变量名对照（遇到不认识再回来查）</summary>
+<div class="tablebox"><table>
+<thead><tr><th>符号</th><th>物理含义</th><th>单位</th><th>代码里的变量名</th></tr></thead>
+<tbody>
+<tr><td><code>uα, uβ</code></td><td>加在定子静止 α/β 轴上的相电压</td><td>V</td><td><code>voltage_alpha</code>, <code>obs_va</code></td></tr>
+<tr><td><code>iα, iβ</code></td><td>流过定子静止 α/β 轴的相电流</td><td>A</td><td><code>current_alpha</code>, <code>i_alpha</code></td></tr>
+<tr><td><code>Id, Iq</code></td><td>跟着转子旋转的 d 轴（励磁）/ q 轴（转矩）电流</td><td>A</td><td><code>i_d</code>, <code>i_q</code>, <code>FOC.Id</code>, <code>FOC.Iq</code></td></tr>
+<tr><td><code>R, L</code></td><td>相电阻、相电感</td><td>Ω, H</td><td><code>resistance</code>, <code>inductance</code></td></tr>
+<tr><td><code>ψf</code> (或 <code>λ</code>)</td><td>永磁体磁链幅值（标定常数，磁链圆的半径）</td><td>Wb (V·s)</td><td><code>flux_linkage</code>, <code>Config.flux_linkage</code></td></tr>
+<tr><td><code>ψs</code> (或 <code>x̂</code>)</td><td>定子总磁链 = 永磁磁链 + 电感自产磁链 <code>L·i</code></td><td>Wb</td><td><code>flux_alpha</code>, <code>flux_beta</code></td></tr>
+<tr><td><code>ψm</code> (或 <code>z</code>)</td><td>估出的永磁体磁链 = <code>ψs − L·i</code>，其方向就是转子方向</td><td>Wb</td><td><code>magnet_flux_alpha</code>, <code>magnet_flux_beta</code></td></tr>
+<tr><td><code>θ</code>, <code>ωe</code></td><td>电角度（rad，<code>360° = 2π rad</code>）、电角速度（rad/s）</td><td>rad, rad/s</td><td><code>phase</code>, <code>phase_vel</code></td></tr>
+<tr><td><code>D</code>, <code>Vbus</code></td><td>PWM 比较值比例（0~1，本板高边与比较值反相）、母线电压</td><td>—, V</td><td><code>dtc_a/b/c</code>, <code>vbus</code></td></tr>
+</tbody></table></div>
+</details>
+
+<details><summary>读 C 代码前的小提醒：4 种高频写法</summary>
+<ul>
+  <li><code>observer-&gt;flux_alpha</code> 带结构体指针的，是<strong>跨拍保存的状态变量</strong>（相当于静态内存）；不带前缀的局部变量如 <code>float flux_alpha</code> 只在本拍有效，算完检查没问题才写回结构体。</li>
+  <li><code>clarke_transform(ia, ib, ic, &amp;i_alpha, &amp;i_beta);</code> 里的 <code>&amp;</code> 把变量地址传进去，是 C 语言一次返回两个结果的标准做法。</li>
+  <li>数字后面的 <code>f</code>（如 <code>1.0f</code>、<code>1e-9f</code>）强制按单精度浮点处理，避免在 Cortex-M/RISC-V 硬件 FPU 上触发慢速双精度软浮点模拟。</li>
+  <li><code>CLAMP(x, lo, hi)</code> 把 <code>x</code> 夹在 <code>[lo, hi]</code> 之间；“先平方再比较大小”用来省掉昂贵的 <code>sqrtf()</code>。</li>
+</ul>
+</details>
+</section>
+
+<!-- ==================== 01 ==================== -->
+<section id="lesson-start">
+<span class="stage-pill">阶段一 · 建立直觉</span>
+<h2>01　电机怎么转起来：为什么非要知道磁铁朝哪边</h2>
+<p>无刷永磁电机（PMSM/BLDC）的内部只有两样东西：外壳上固定不动的三个铜线圈（A、B、C 三相，空间互差 120°），和转轴上带着永磁体的转子。</p>
+<p>给三个线圈通电，线圈合成一个电磁场（定子磁场）。你可以把它想象成<strong>手拿一块磁铁，隔空去拽轴上那块磁铁的 N 极</strong>：</p>
+<ul>
+  <li><strong>如果定子磁场和转子 N 极重合（夹角 0°）：</strong> 异极相吸、同极相斥，两块磁铁只是死死吸在一起，只会有径向拉力，<strong>完全没有让轴旋转的切向力</strong>——这叫“预定位”状态，也是电机堵转发热时的浪费状态。</li>
+  <li><strong>如果定子磁场永远超前转子 N 极 90°：</strong> 就像推秋千时永远在切线方向使劲，每一安培电流都能 100% 变成旋转力矩（转矩）。</li>
+  <li><strong>如果转子转过去了，定子磁场还傻傻停在原地：</strong> 磁场不仅不拉着它转，反而会把它往回拽，电机就会剧烈抖动甚至反转。</li>
+</ul>
+
+<div class="note"><p><strong>所以整个电机控制只做一件事：</strong> 实时知道转子磁铁此刻指向什么角度 <code>θ</code>，然后精准让定子电流磁场始终超前它 <code>90°</code>。</p></div>
+
+<h3>电角度与机械角度：为什么代码里的角度转得快 14 倍</h3>
+<p>如果转子上只有一对 N/S 磁极，转子机械转 1 圈，线圈看到的磁场 N→S→N 也变化 1 圈。但航模/云台电机里往往粘了十几对磁钢。这台电机有 <code>p = 14</code> 个极对：</p>
+<pre class="eq">电角度 θe = 极对数 p × 机械角度 θm
+轴转 1 圈（360° 机械角） → 磁场重复 14 轮（14 × 2π rad 电角度）
+3000 rpm（50 转/秒）   → 电频率 = 50 × 14 = 700 Hz</pre>
+<p>所有 FOC 坐标变换和观测器算的都是<strong>电角度</strong>（单位 <code>rad</code>，一圈 <code>2π ≈ 6.283 rad</code>）。只有最后汇报给上位机“每秒几转（rps）”时，才除以 <code>p = 14</code> 变回机械转速。</p>
+
+<h3>有编码器 vs 无感（Sensorless）</h3>
+<p>装了磁编码器时，SPI/ABZ 直接就能读出角度 <code>θ</code>。去掉编码器后，MCU 手里只剩两个电信号：<strong>发出去的 PWM 电压</strong>，和<strong>ADC 采回来的电流</strong>。那怎么猜出磁铁在哪？</p>
+<p>你可能会想：“线圈切割磁感线会产生反电动势 <code>E = ωe · ψf</code>，测反电势不就行了吗？” 想法没错，但有两个硬伤：第一，转速低时反电势极小（比如电频率 5 Hz 时只有 <code>2π×5×0.00065 ≈ 0.020 V</code>），完全被 24 V PWM 开关噪声和死区误差淹没；第二，直接积分电压求磁链又会因为几毫伏偏置漂飞。<strong>非线性磁链观测器（NFO）</strong>就是为了解决这两个问题而生的。</p>
+</section>
+
+<!-- ==================== 02 ==================== -->
+<section id="lesson-coords">
+<span class="stage-pill">阶段一 · 建立直觉</span>
+<h2>02　为什么不能直接用三相写 PI：abc → αβ → dq 两步坐标变换</h2>
+<p>在嵌入式里写过温度控制或直流电机调速的人，一定会用 PI 控制器：<code>输出 = Kp × 误差 + Ki × 误差积分</code>。可如果直接拿 <code>Ia, Ib, Ic</code> 去喂三个 PI，会遇到两个彻底无解的麻烦：</p>
+<ol class="plain-step">
+  <li><strong>麻烦一（三个数其实不独立）：</strong> 三相绕组星形接法没有中线，根据基尔霍夫电流定律，任何时刻必有 <code>Ia + Ib + Ic = 0</code>。三个数互相牵制，其实只代表平面上的<strong>一个二维箭头</strong>（横轴、纵轴两个自由度）。</li>
+  <li><strong>麻烦二（交流正弦追不上）：</strong> 电机转起来时，定子上的三相电流都是 50~700 Hz 的高速交流正弦波。PI 控制器对“直流量”能做到零稳态误差，但追几百赫兹的正弦波必然严重滞后和衰减。</li>
+</ol>
+<p>FOC 用两次几何投影把这两个麻烦一口气解决：<strong>Clarke 变换</strong>把三维变二维，<strong>Park 变换</strong>把交流变直流。</p>
+
+<h3>第一步：Clarke 变换（abc → αβ，降维到静止平面）</h3>
+<p>我们在外壳（定子）上画两根固定不动的直角坐标轴：<strong>α 轴</strong>贴着 A 相线圈方向，<strong>β 轴</strong>逆时针超前 90°。因为 <code>Ia + Ib + Ic = 0</code>，等幅值投影化简后，A 相直接就是 α 分量，B、C 相之差除以 √3 就是 β 分量：</p>
+
+<div class="pair">
+  <pre class="eq">原始投影公式（系数 2/3 保证幅值一致）：
+iα = (2/3) × [Ia − (Ib + Ic)/2]
+   = (2/3) × [Ia − (−Ia)/2] = Ia
+
+iβ = (2/3) × [(√3/2)·Ib − (√3/2)·Ic]
+   = (Ib − Ic) ÷ √3</pre>
+  <div class="codebox"><header><a href="../foc/core/outer/src/util.c">foc/core/outer/src/util.c</a><span>174–178 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">174</span>void clarke_transform(float Ia, float Ib, float Ic, float *Ialpha, float *Ibeta)</span><span class="codeline"><span class="ln" aria-hidden="true">175</span>{</span><span class="codeline"><span class="ln" aria-hidden="true">176</span>	*Ialpha = Ia;</span><span class="codeline"><span class="ln" aria-hidden="true">177</span>	*Ibeta = (Ib - Ic) * ONE_BY_SQRT3;</span><span class="codeline"><span class="ln" aria-hidden="true">178</span>}</span></code></pre></div>
+</div>
+
+<h3>第二步：Park 变换（αβ → dq，坐上转子看世界）</h3>
+<p>现在平面上的电流箭头 <code>(iα, iβ)</code> 正在以电角速度疯狂转圈。如果我们干脆把摄影机架在转子上，跟着转子以角度 <code>θ</code> 一起旋转呢？定义跟着转子转的两根轴：<strong>d 轴</strong>永远指着磁铁 N 极（推它没用、用来对准/励磁），<strong>q 轴</strong>超前 90°（专门产生旋转转矩）。</p>
+<p>在转子眼里，只要目标转矩不变，<code>Id</code> 和 <code>Iq</code> 就变成了<strong>安安静静的直流常数</strong>！PI 控制器终于能大显身手了。算完控制电压 <code>(Vd, Vq)</code> 后，再用<strong>反 Park（Inverse Park）</strong>转回静止的 <code>(vα, vβ)</code> 发给 PWM。</p>
+
+<div class="pair">
+  <pre class="eq">旋转矩阵（保留箭头长度不变）：
+Id =  iα · cosθ + iβ · sinθ
+Iq = −iα · sinθ + iβ · cosθ
+
+记住分工：
+• NFO 观测器全程在【静止 αβ】里算（圆心固定）
+• 电流环 PI 全程在【旋转 dq】里算（直流量无静差）</pre>
+  <div class="codebox"><header><a href="../foc/core/outer/src/util.c">foc/core/outer/src/util.c</a><span>180–187 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">180</span>void park_transform(float Ialpha, float Ibeta, float Theta, float *Id,</span><span class="codeline"><span class="ln" aria-hidden="true">181</span>		    float *Iq)</span><span class="codeline"><span class="ln" aria-hidden="true">182</span>{</span><span class="codeline"><span class="ln" aria-hidden="true">183</span>	float s = sin_f32(Theta);</span><span class="codeline"><span class="ln" aria-hidden="true">184</span>	float c = cos_f32(Theta);</span><span class="codeline"><span class="ln" aria-hidden="true">185</span>	*Id = Ialpha * c + Ibeta * s;</span><span class="codeline"><span class="ln" aria-hidden="true">186</span>	*Iq = -Ialpha * s + Ibeta * c;</span><span class="codeline"><span class="ln" aria-hidden="true">187</span>}</span></code></pre></div>
+</div>
+
+<!-- Interactive Widget 1: Coordinate Transform Visualizer -->
+<div class="widget" id="coord-widget">
+  <div class="widget-head">
+    <strong>互动演示：拖动转子角度，亲眼看“交流正弦”如何变成“直流常数”</strong>
+    <button type="button" class="btn" id="cw-play">▶ 自动旋转</button>
+  </div>
+  <div class="widget-controls">
+    <label>转子电角度 θ：<input type="range" id="cw-theta" min="0" max="360" step="1" value="30"><code id="cw-theta-val">30°</code></label>
+    <label>目标转矩电流 Iq*：<input type="range" id="cw-iq" min="-3" max="3" step="0.5" value="2"><code id="cw-iq-val">2.0 A</code></label>
+    <label>目标励磁电流 Id*：<input type="range" id="cw-id" min="-2" max="2" step="0.5" value="0"><code id="cw-id-val">0.0 A</code></label>
+  </div>
+  <div class="canvas-row">
+    <div class="canvas-box">
+      <canvas id="cw-vec" width="380" height="250"></canvas>
+      <div>左图：静止 αβ 坐标系里的旋转磁铁(d)与合成电流箭头(I)</div>
+    </div>
+    <div class="canvas-box">
+      <canvas id="cw-wave" width="420" height="250"></canvas>
+      <div>右图：三相电流 Ia/Ib/Ic（正弦交流） vs 变换后的 Id/Iq（平直常数）</div>
+    </div>
+  </div>
+  <div class="readout-grid">
+    <div class="readout"><small>三相线电流 (abc)</small><code id="cw-abc">Ia=−1.00 Ib=+2.00 Ic=−1.00 A</code></div>
+    <div class="readout"><small>Clarke 后 (静止 αβ)</small><code id="cw-ab">iα=−1.00, iβ=+1.73 A</code></div>
+    <div class="readout"><small>Park 后 (旋转 dq)</small><code id="cw-dq">Id=0.00, Iq=+2.00 A</code></div>
+  </div>
+</div>
+</section>
+
+<!-- ==================== 03 ==================== -->
+<section id="lesson-current">
+<span class="stage-pill">阶段二 · 嵌入式的眼睛和手</span>
+<h2>03　眼睛：从 ADC 原始码算出 αβ 电流</h2>
+<p>直觉建立完毕，现在正式进入嵌入式代码。从本章起，我们锁定<strong>同一组硬件教学数据</strong>，从 ADC 读数开始，一直手算到第 07 章的 NFO 角度输出。</p>
+<p>电路板上，相电流先流过一颗 <code>0.005 Ω</code>（5 mΩ）的采样电阻，产生微小压降，经运放放大 <code>20</code> 倍后送入 16 位 ADC（参考电压 <code>3.3 V</code>）。由于电流有正有负，零电流时运放输出偏在半量程附近（比如上电校准测得 <code>Ia_midpoint = 32768</code>）。</p>
+
+<ol class="plain-step">
+  <li><strong>每码代表多少安培？</strong> 16 位 ADC 每 1 码是 <code>3.3 ÷ 65536 ≈ 0.000050354 V</code>；每 1 A 在 ADC 引脚产生 <code>0.005 × 20 = 0.100 V</code>。两者相除即得 <code>FOC_CURRENT_SCALE ≈ 0.000503540 A/码</code>。</li>
+  <li><strong>代入本拍读数（统一算例起点）：</strong> 假设三相零点都是 <code>32768</code>，本拍 ADC 读到 <code>33768、32268、32268</code>，减零点得码差 <code>+1000、−500、−500</code>。</li>
+  <li><strong>换算成安培：</strong> <code>Ia = +1000 × 0.000503540 = +0.503540 A</code>；<code>Ib = Ic = −500 × 0.000503540 = −0.251770 A</code>。</li>
+  <li><strong>Clarke 变两轴：</strong> <code>iα = Ia = +0.503540 A</code>，<code>iβ = (Ib − Ic) / √3 = 0 A</code>。</li>
+</ol>
+
+<div class="codebox"><header><a href="../foc/core/outer/inc/foc.h">foc/core/outer/inc/foc.h</a><span>13–16 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">13</span>#define FOC_CURRENT_SHUNT_OHM (0.005f)</span><span class="codeline"><span class="ln" aria-hidden="true">14</span>#define FOC_CURRENT_AMP_GAIN (20.0f)</span><span class="codeline"><span class="ln" aria-hidden="true">15</span>#define FOC_CURRENT_SCALE \</span><span class="codeline"><span class="ln" aria-hidden="true">16</span>	((3.3f / 65536.0f) / (FOC_CURRENT_SHUNT_OHM * FOC_CURRENT_AMP_GAIN))</span></code></pre></div>
+<div class="codebox"><header><a href="../foc/core/outer/src/foc.c">foc/core/outer/src/foc.c</a><span>1346–1351 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">1346</span>	float ia = (FOC.Ia - FOC.Ia_midpoint) * FOC_CURRENT_SCALE;</span><span class="codeline"><span class="ln" aria-hidden="true">1347</span>	float ib = (FOC.Ib - FOC.Ib_midpoint) * FOC_CURRENT_SCALE;</span><span class="codeline"><span class="ln" aria-hidden="true">1348</span>	float ic = (FOC.Ic - FOC.Ic_midpoint) * FOC_CURRENT_SCALE;</span><span class="codeline"><span class="ln" aria-hidden="true">1349</span></span><span class="codeline"><span class="ln" aria-hidden="true">1350</span>	float i_alpha, i_beta;</span><span class="codeline"><span class="ln" aria-hidden="true">1351</span>	clarke_transform(ia, ib, ic, &amp;i_alpha, &amp;i_beta);</span></code></pre></div>
+
+<h4>逐行读法</h4>
+<div class="tablebox"><table class="steps">
+<thead><tr><th>行</th><th>这一行算出的量</th><th>为什么这样写 / 工程细节</th></tr></thead>
+<tbody>
+<tr><td>13–16</td><td class="expr">0.000503540 A/码</td><td>把分压/采样电阻/运放增益全写成派生宏：将来硬件改了 <code>0.005 Ω</code>，只改一处，换算系数自动同步。</td></tr>
+<tr><td>1346–1348</td><td class="expr">Ia = +0.503540 A<br>Ib = Ic = −0.251770 A</td><td><strong>三相各自存自己的 <code>midpoint</code></strong>，因为三个运放通道的直流偏置不可能完全一模一样。</td></tr>
+<tr><td>1351</td><td class="expr">iα = +0.503540 A<br>iβ = 0 A</td><td>这里拿到静止两轴电流，后面既要送进电流环 PI，也要送进 NFO 观测器。</td></tr>
+</tbody></table></div>
+</section>
+
+<!-- ==================== 04 ==================== -->
+<section id="lesson-duty">
+<span class="stage-pill">阶段二 · 嵌入式的眼睛和手</span>
+<h2>04　手脚：电流环 PI、SVPWM 与死区补偿</h2>
+<p>手里已经握着实测电流 <code>(iα, iβ) = (0.503540, 0) A</code>。现在电流环要对比目标电流，算出应该让功率管输出多宽的 PWM 脉冲。</p>
+
+<h3>4.1　Park 变换与电流 PI（带前馈解耦）</h3>
+<p>沿用控制角 <code>phase = 0 rad</code>（此时 <code>cos 0 = 1, sin 0 = 0</code>），做一次 Park 变换得到 <code>i_d = 0.503540 A, i_q = 0 A</code>。假设本拍目标设为 <code>Id_set = 0.400000 A, Iq_set = 0 A</code>（例如预定位刚转过来或教学稳态测试），比例系数 <code>Kp = 0.011309734 V/A</code>，d 轴旧积分存着 <code>0.201171 V</code>：</p>
+<pre class="eq">i_d_err = 0.400000 − 0.503540 = −0.103540 A   （实际大了，比例项往下压）
+v_d = (−0.103540) × 0.011309734 + 0.201171 ≈ 0.200 V
+v_q = 0 V   （本拍转速 ω=0，前馈项也为 0）</pre>
+
+<div class="codebox"><header><a href="../foc/core/outer/src/foc.c">foc/core/outer/src/foc.c</a><span>1452–1466 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">1452</span>	park_transform(i_alpha, i_beta, phase, &amp;i_d, &amp;i_q);</span><span class="codeline"><span class="ln" aria-hidden="true">1453</span></span><span class="codeline"><span class="ln" aria-hidden="true">1454</span>	float i_d_err = Id_set - i_d;</span><span class="codeline"><span class="ln" aria-hidden="true">1455</span>	float i_q_err = Iq_set - i_q;</span><span class="codeline"><span class="ln" aria-hidden="true">1456</span>	float v_d =</span><span class="codeline"><span class="ln" aria-hidden="true">1457</span>	    i_d_err * FOC.current_ctrl_p_gain + FOC.current_ctrl_integral_d;</span><span class="codeline"><span class="ln" aria-hidden="true">1458</span>	float v_q =</span><span class="codeline"><span class="ln" aria-hidden="true">1459</span>	    i_q_err * FOC.current_ctrl_p_gain + FOC.current_ctrl_integral_q;</span><span class="codeline"><span class="ln" aria-hidden="true">1460</span></span><span class="codeline"><span class="ln" aria-hidden="true">1461</span>	/* 反电势前馈与 d/q 解耦；标定期间关闭以保持模型不变。 */</span><span class="codeline"><span class="ln" aria-hidden="true">1462</span>	if (FOC.ff_enable &amp;&amp; !FOC.calib_mode) {</span><span class="codeline"><span class="ln" aria-hidden="true">1463</span>		v_d += -phase_vel * Config.phase_inductance * i_q;</span><span class="codeline"><span class="ln" aria-hidden="true">1464</span>		v_q += phase_vel *</span><span class="codeline"><span class="ln" aria-hidden="true">1465</span>		       (Config.phase_inductance * i_d + Config.flux_linkage);</span><span class="codeline"><span class="ln" aria-hidden="true">1466</span>	}</span></code></pre></div>
+
+<h4>逐行读法</h4>
+<div class="tablebox"><table class="steps">
+<thead><tr><th>行</th><th>这一行算出的量</th><th>为什么这样写 / 工程细节</th></tr></thead>
+<tbody>
+<tr><td>1452</td><td class="expr">i_d, i_q</td><td>这里的 <code>phase</code> 是状态机选出来的<strong>控制角</strong>。如果无感角度估歪了，Park 就会把电流拆错。</td></tr>
+<tr><td>1454–1459</td><td class="expr">v_d ≈ 0.20 V, v_q = 0</td><td>标准并联型 PI：比例项看当下误差，积分项记住历史累计所需电压。</td></tr>
+<tr><td>1462–1466</td><td class="expr">反电势前馈 + 交叉解耦</td><td>转子高速旋转时，永磁体会在 q 轴感应出高达十几伏的反电势 <code>ω·ψf</code>。提前把它加到 <code>v_q</code> 上，PI 就只用专心调节很小的误差电压，不用自己从零积分去顶反电势。</td></tr>
+</tbody></table></div>
+
+<h3>4.2　伏特怎么变成三相占空比：归一化与 SVPWM</h3>
+<p>定时器里的 PWM 比较值不认识“伏特”，它只认 <code>0 ~ 1</code> 的比例。假设母线电压 <code>Vbus = 24 V</code>，当 A 上管导通、B/C 下管导通时，折算到 α 轴的相电压幅值是 <code>(2/3) × Vbus = 16 V</code>。所以要输出 <code>0.20 V</code>，需要的调制比例就是 <code>0.20 ÷ 16 = 0.0125</code>，等价于乘以倒数系数 <code>v_to_mod = 1.5 / Vbus = 0.0625 /V</code>。</p>
+<p>随后限幅到线性区上限 <code>0.9 × √3 / 2 ≈ 0.7794</code>（超过就会削顶过调制，导致波形和观测器电压失真），再反 Park 回到静止轴 <code>(alpha, beta) = (0.0125, 0)</code>，交给 <code>SVPWM()</code> 算出三相比较值。</p>
+
+<div class="codebox"><header><a href="../foc/core/outer/src/foc.c">foc/core/outer/src/foc.c</a><span>1472–1481 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">1472</span>	/* 将电压值归一化为 SVPWM 调制输入。 */</span><span class="codeline"><span class="ln" aria-hidden="true">1473</span>	float v_to_mod = 1.5f / foc_vbus_safe();</span><span class="codeline"><span class="ln" aria-hidden="true">1474</span>	float mod_vd = v_d * v_to_mod;</span><span class="codeline"><span class="ln" aria-hidden="true">1475</span>	float mod_vq = v_q * v_to_mod;</span><span class="codeline"><span class="ln" aria-hidden="true">1476</span></span><span class="codeline"><span class="ln" aria-hidden="true">1477</span>	/* 电压矢量限幅到线性调制范围，避免过调制。 */</span><span class="codeline"><span class="ln" aria-hidden="true">1478</span>	float factor = 0.9f * SQRT3_BY_2 / sqrtf(SQ(mod_vd) + SQ(mod_vq));</span><span class="codeline"><span class="ln" aria-hidden="true">1479</span>	if (factor &lt; 1.0f) {</span><span class="codeline"><span class="ln" aria-hidden="true">1480</span>		mod_vd *= factor;</span><span class="codeline"><span class="ln" aria-hidden="true">1481</span>		mod_vq *= factor;</span></code></pre></div>
+
+<div class="codebox"><header><a href="../foc/core/outer/src/util.c">foc/core/outer/src/util.c</a><span>209–215、238–249 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">209</span>	if (beta &gt;= 0.0f) {</span><span class="codeline"><span class="ln" aria-hidden="true">210</span>		if (alpha &gt;= 0.0f) {</span><span class="codeline"><span class="ln" aria-hidden="true">211</span>			/* quadrant I */</span><span class="codeline"><span class="ln" aria-hidden="true">212</span>			if (ONE_BY_SQRT3 * beta &gt; alpha)</span><span class="codeline"><span class="ln" aria-hidden="true">213</span>				Sextant = 2; /* sextant v2-v3 */</span><span class="codeline"><span class="ln" aria-hidden="true">214</span>			else</span><span class="codeline"><span class="ln" aria-hidden="true">215</span>				Sextant = 1; /* sextant v1-v2 */</span>
+<span class="codeline"><span class="ln" aria-hidden="true">...</span></span><span class="codeline"><span class="ln" aria-hidden="true">238</span>	switch (Sextant) {</span><span class="codeline"><span class="ln" aria-hidden="true">239</span>	case 1: {</span><span class="codeline"><span class="ln" aria-hidden="true">242</span>		float t1 = alpha - ONE_BY_SQRT3 * beta;</span><span class="codeline"><span class="ln" aria-hidden="true">243</span>		float t2 = TWO_BY_SQRT3 * beta;</span><span class="codeline"><span class="ln" aria-hidden="true">246</span>		*duty_a = (1.0f - t1 - t2) * 0.5f;</span><span class="codeline"><span class="ln" aria-hidden="true">247</span>		*duty_b = *duty_a + t1;</span><span class="codeline"><span class="ln" aria-hidden="true">248</span>		*duty_c = *duty_b + t2;</span><span class="codeline"><span class="ln" aria-hidden="true">249</span>	} break;</span></code></pre></div>
+
+<p>代入本例 <code>(0.0125, 0)</code> 落在第 1 扇区：<code>t1 = 0.0125</code>，<code>t2 = 0</code>，算出三个比较值：<code>Da = (1 − 0.0125) × 0.5 = 0.49375</code>，<code>Db = 0.50625</code>，<code>Dc = 0.50625</code>。<strong>注意本硬件极性：</strong>比较值越小，高边导通时间越长（<code>高边占空比 = 1 − D</code>）。</p>
+
+<h3>4.3　嵌入式必踩坑：为什么要做软件死区补偿，且绝不能用实测电流？</h3>
+<p>用过互补 PWM 的同学都知道，上下管切换必须留一段“全关”的<strong>死区时间</strong>防直通（本工程硬件及驱动器合计等效约 <code>160 ns</code>）。但在死区期间，电感里的电流不会停，它会迫使体二极管续流，把相端电压拉偏——电流流出绕组时平均电压变低，流进绕组时平均电压变高。</p>
+<p>解决办法是<strong>前馈预补偿</strong>：算出满幅补偿占空比 <code>dt_comp = 160 ns / 50 µs = 0.0032</code>；按电流大小在 <code>±0.8 A</code> 过渡带内线性缩放（避免过零跳变引起低速啸叫）。本例 A 相目标 <code>+0.40 A</code>，权重 <code>ca = +0.40 / 0.80 = +0.50</code>，所以 <code>dtc_a -= 0.0032 × 0.50 = 0.49215</code>（高边脉宽增加 <code>80 ns</code> 抵消死区压降）。</p>
+
+<div class="warn">
+  <p><strong>血泪教训（<code>foc.c:1512-1518</code> 实测注释）：为什么补偿必须用“目标电流 <code>Id_set, Iq_set</code>”而不是“实测电流 <code>ia, ib, ic</code>”？</strong></p>
+  <p>如果拿实测电流去算死区补偿，假设某拍电流噪声偏高一点，软件就会顺势多加同方向电压，下一拍电流更大，形成<strong>正反馈</strong>！这台电机相电阻只有几十毫欧，等效内阻直接变成负数，25 µs 内电流就会撞上 12 A 硬限幅自激保护。改用“给定目标电流”则是纯前馈，彻底切断闭环自激。</p>
+</div>
+
+<details><summary>展开查看 foc.c 第 1105–1107、1521–1542 行死区补偿源码与逐行解释</summary>
+<div class="codebox"><header><a href="../foc/core/outer/src/foc.c">foc/core/outer/src/foc.c</a><span>1105–1107、1521–1542 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">1105</span>#define DT_DEAD_NS (PWM_DEAD_TIME_NS + 140U)</span><span class="codeline"><span class="ln" aria-hidden="true">1106</span>#define DT_COMP_ITH (0.8f)</span><span class="codeline"><span class="ln" aria-hidden="true">1107</span>#define NFO_DEADTIME_CURRENT_BAND_A 0.16f</span>
+<span class="codeline"><span class="ln" aria-hidden="true">...</span></span><span class="codeline"><span class="ln" aria-hidden="true">1521</span>		const float dt_comp =</span><span class="codeline"><span class="ln" aria-hidden="true">1522</span>		    g_dead_ns_cur * 1e-9f / CURRENT_MEASURE_PERIOD;</span><span class="codeline"><span class="ln" aria-hidden="true">1523</span>		float i_alpha_cmd, i_beta_cmd;</span><span class="codeline"><span class="ln" aria-hidden="true">1524</span>		float ca, cb, cc;</span><span class="codeline"><span class="ln" aria-hidden="true">1525</span></span><span class="codeline"><span class="ln" aria-hidden="true">1526</span>		inverse_park(Id_set, Iq_set, phase, &amp;i_alpha_cmd,</span><span class="codeline"><span class="ln" aria-hidden="true">1527</span>			     &amp;i_beta_cmd);</span><span class="codeline"><span class="ln" aria-hidden="true">1528</span>		ca = i_alpha_cmd / DT_COMP_ITH;</span><span class="codeline"><span class="ln" aria-hidden="true">1529</span>		cb = (-0.5f * i_alpha_cmd + SQRT3_BY_2 * i_beta_cmd) /</span><span class="codeline"><span class="ln" aria-hidden="true">1530</span>		     DT_COMP_ITH;</span><span class="codeline"><span class="ln" aria-hidden="true">1531</span>		cc = (-0.5f * i_alpha_cmd - SQRT3_BY_2 * i_beta_cmd) /</span><span class="codeline"><span class="ln" aria-hidden="true">1532</span>		     DT_COMP_ITH;</span><span class="codeline"><span class="ln" aria-hidden="true">1533</span>		if (ca &gt; 1.0f) ca = 1.0f; else if (ca &lt; -1.0f) ca = -1.0f;</span><span class="codeline"><span class="ln" aria-hidden="true">1534</span>		if (cb &gt; 1.0f) cb = 1.0f; else if (cb &lt; -1.0f) cb = -1.0f;</span><span class="codeline"><span class="ln" aria-hidden="true">1535</span>		if (cc &gt; 1.0f) cc = 1.0f; else if (cc &lt; -1.0f) cc = -1.0f;</span><span class="codeline"><span class="ln" aria-hidden="true">1540</span>		dtc_a -= dt_comp * ca;</span><span class="codeline"><span class="ln" aria-hidden="true">1541</span>		dtc_b -= dt_comp * cb;</span><span class="codeline"><span class="ln" aria-hidden="true">1542</span>		dtc_c -= dt_comp * cc;</span></code></pre></div>
+<div class="tablebox"><table class="steps">
+<thead><tr><th>行</th><th>算出的量</th><th>为什么这样写</th></tr></thead>
+<tbody>
+<tr><td>1521–1522</td><td class="expr">dt_comp = 0.0032</td><td><code>160 ns ÷ 50 µs</code>，满幅死区占一拍的比例。</td></tr>
+<tr><td>1526–1535</td><td class="expr">ca=+0.50, cb=cc=−0.25</td><td>用目标电流反 Park 再拆回三相，保证纯前馈；在 <code>±0.8 A</code> 内平滑过渡减少啸叫。</td></tr>
+<tr><td>1540–1542</td><td class="expr">dtc_a = 0.49215</td><td>减号对应“增加高边导通时间”，抵消二极管续流损失。</td></tr>
+</tbody></table></div>
+</details>
+</section>
+
+<!-- ==================== 05 ==================== -->
+<section id="lesson-voltage">
+<span class="stage-pill">阶段二 · 嵌入式的眼睛和手</span>
+<h2>05　观测器的电源输入：PWM 重建、时序配对与双路混合</h2>
+<p>电流环已经把电压算成 PWM 发给了电机。现在回头给 NFO 观测器准备<strong>另一半输入——真实加在绕组上的 αβ 电压</strong>。这一章把三个最容易把嵌入式新手绕晕的问题一次打通。</p>
+
+<h3>5.1　为什么不直接用电流环的 <code>v_d = 0.20 V</code>，还要从比较值反推？</h3>
+<p>因为电流环算出的只是“愿望”，发到端子上的才是“现实”：① 如果发生调制限幅，实际脉宽会缩小；② 如果直接把加了死区补偿的 <code>dtc_a</code> 当作有效电压，观测器会误以为电机多吃了电压；③ 低速直启时，目标电流与实测电流方向或大小不完全一致，还会残余死区压降。</p>
+<p>因此程序从限幅前的基准占空比复制一份 <code>nfo_duty_a/b/c</code>（夹在 <code>[0, 0.96]</code>），在低速直启（电频率 <code>&lt; 20 Hz</code>）时用实测电流权重 <code>sa/sb/sc</code> 补扣死区残差，再转成静止两轴电压存入 <code>nfo_pending_voltage_alpha/beta</code>：</p>
+<pre class="eq">本例直启低速（ω=0）：blend = 1，实测 A 相 0.50354 A 超过 0.16 A 带 → sa = +1（B、C 为 −1）
+观测比较值 A = 0.49375 + 1 × 0.0032 × (1 − 0.50) = 0.49535
+观测比较值 B, C = 0.50625 + 1 × 0.0032 × (−1 − (−0.25)) = 0.50385
+重建 α 电压 = −24 × (2×0.49535 − 0.50385 − 0.50385) ÷ 3 = +0.136 V，β = 0 V</pre>
+
+<div class="codebox"><header><a href="../foc/core/outer/src/foc.c">foc/core/outer/src/foc.c</a><span>1508–1510、1547–1568 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">1508</span>		float nfo_duty_a = CLAMP(dtc_a, 0.0f, 0.96f);</span><span class="codeline"><span class="ln" aria-hidden="true">1509</span>		float nfo_duty_b = CLAMP(dtc_b, 0.0f, 0.96f);</span><span class="codeline"><span class="ln" aria-hidden="true">1510</span>		float nfo_duty_c = CLAMP(dtc_c, 0.0f, 0.96f);</span>
+<span class="codeline"><span class="ln" aria-hidden="true">...</span></span><span class="codeline"><span class="ln" aria-hidden="true">1547</span>		float fade_speed = 2.0f * M_2PI * NFO_PLL_MIN_ELECTRICAL_HZ;</span><span class="codeline"><span class="ln" aria-hidden="true">1548</span>		float speed = fabsf(g_nfo_speed_filt);</span><span class="codeline"><span class="ln" aria-hidden="true">1549</span>		if (g_sl.direct &amp;&amp; speed &lt; fade_speed &amp;&amp; sl_active(&amp;g_sl)) {</span><span class="codeline"><span class="ln" aria-hidden="true">1552</span>			float blend = fminf(2.0f * (1.0f - speed / fade_speed), 1.0f);</span><span class="codeline"><span class="ln" aria-hidden="true">1553</span>			float sa = CLAMP(ia / NFO_DEADTIME_CURRENT_BAND_A, -1.0f, 1.0f);</span><span class="codeline"><span class="ln" aria-hidden="true">1554</span>			float sb = CLAMP(ib / NFO_DEADTIME_CURRENT_BAND_A, -1.0f, 1.0f);</span><span class="codeline"><span class="ln" aria-hidden="true">1555</span>			float sc = CLAMP(ic / NFO_DEADTIME_CURRENT_BAND_A, -1.0f, 1.0f);</span><span class="codeline"><span class="ln" aria-hidden="true">1557</span>			nfo_duty_a = CLAMP(nfo_duty_a + blend * dt_comp * (sa - ca), 0.0f, 0.96f);</span><span class="codeline"><span class="ln" aria-hidden="true">1558</span>			nfo_duty_b = CLAMP(nfo_duty_b + blend * dt_comp * (sb - cb), 0.0f, 0.96f);</span><span class="codeline"><span class="ln" aria-hidden="true">1559</span>			nfo_duty_c = CLAMP(nfo_duty_c + blend * dt_comp * (sc - cc), 0.0f, 0.96f);</span><span class="codeline"><span class="ln" aria-hidden="true">1563</span>		}</span><span class="codeline"><span class="ln" aria-hidden="true">1564</span>		/* PWM 上桥输出极性与 SVPWM 比较值反相，恢复基准高边占空比后还原 αβ 电压。 */</span><span class="codeline"><span class="ln" aria-hidden="true">1565</span>		nfo_pending_voltage_alpha = -foc_vbus_safe() *</span><span class="codeline"><span class="ln" aria-hidden="true">1566</span>			(2.0f * nfo_duty_a - nfo_duty_b - nfo_duty_c) / 3.0f;</span><span class="codeline"><span class="ln" aria-hidden="true">1567</span>		nfo_pending_voltage_beta = -foc_vbus_safe() *</span><span class="codeline"><span class="ln" aria-hidden="true">1568</span>			(nfo_duty_b - nfo_duty_c) * ONE_BY_SQRT3;</span></code></pre></div>
+
+<h3>5.2　最容易写反的嵌入式时序坑：电压和电流差一拍全漂</h3>
+<p>用过定时器影子寄存器（Shadow/Preload Register）的开发者马上能反应过来：<strong>第 1573 行写入硬件的 PWM 比较值，不会在当拍立刻生效，而是在下一个周期交界（重载）才开始通电！</strong> 而 ADC 采样触发在重载之后，也就是说：<code>50 µs</code> 时刻采到的电流，反映的是 <code>0–50 µs</code> 这段刚结束的电压作用的结果。</p>
+
+<figure class="svg-card">
+  <svg viewBox="0 0 880 185" role="img" aria-label="PWM影子寄存器与ADC采样时间配对示意图">
+    <rect x="8" y="8" width="864" height="169" rx="8" fill="#f7fbfc" stroke="#d3e0e6"/>
+    <!-- Timeline axis -->
+    <line x1="40" y1="54" x2="840" y2="54" stroke="#132d3c" stroke-width="2"/>
+    <circle cx="80" cy="54" r="5" fill="#132d3c"/>
+    <circle cx="440" cy="54" r="5" fill="#006964"/>
+    <circle cx="800" cy="54" r="5" fill="#132d3c"/>
+    <text x="80" y="34" text-anchor="middle" font-size="12" font-weight="700" fill="#132d3c">0 µs 重载</text>
+    <text x="440" y="34" text-anchor="middle" font-size="12.5" font-weight="700" fill="#006964">50 µs 重载 + ADC 采样触发点</text>
+    <text x="800" y="34" text-anchor="middle" font-size="12" font-weight="700" fill="#132d3c">100 µs 重载</text>
+
+    <!-- Period 1 -->
+    <rect x="84" y="68" width="352" height="44" rx="5" fill="#e9f4f2" stroke="#006964"/>
+    <text x="260" y="87" text-anchor="middle" font-size="12.5" font-weight="700" fill="#006964">周期 N（0–50 µs）实际在输出：0.136 V</text>
+    <text x="260" y="104" text-anchor="middle" font-size="11.5" fill="#172632">这段末尾 0.240 V 刚算完，正躺在影子寄存器 pending 里</text>
+
+    <!-- Period 2 -->
+    <rect x="444" y="68" width="352" height="44" rx="5" fill="#fff" stroke="#459a95"/>
+    <text x="620" y="87" text-anchor="middle" font-size="12.5" font-weight="700" fill="#14424c">周期 N+1（50–100 µs）刚切换为：0.240 V</text>
+    <text x="620" y="104" text-anchor="middle" font-size="11.5" fill="#455d6d">电流有电感惯性，此时 ADC 读到的仍是 0–50 µs 作用完的结果</text>
+
+    <!-- Software action box -->
+    <rect x="190" y="124" width="500" height="42" rx="6" fill="#fff8e6" stroke="#d99a26"/>
+    <text x="440" y="142" text-anchor="middle" font-size="12" font-weight="700" fill="#5e3d00">50 µs ISR 必须先取后存：obs_va = applied (0.136 V) → 再 applied = pending (0.240 V)</text>
+    <text x="440" y="159" text-anchor="middle" font-size="11.5" fill="#5e3d00">如果写反顺序，就会用“刚通电 0 µs 的 0.240 V”配“过去 50 µs 的电流”，磁链迅速漂出圆外！</text>
+  </svg>
+  <figcaption>这也是为什么硬件板子上母线电压分压（16:1）和相电压分压（21:1）绝对不能搞混——<code>foc_vbus_safe()</code> 的母线标定一旦偏 30%，所有重建电压都会同比例失真。</figcaption>
+</figure>
+
+<div class="codebox"><header><a href="../foc/core/outer/src/foc.c">foc/core/outer/src/foc.c</a><span>1363–1368 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">1363</span>	float obs_va = nfo_applied_voltage_alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">1364</span>	float obs_vb = nfo_applied_voltage_beta;</span><span class="codeline"><span class="ln" aria-hidden="true">1365</span>	/* ADC 在 PWM 重载后触发。本次电流对应刚结束的周期；</span><span class="codeline"><span class="ln" aria-hidden="true">1366</span>	 * 上次 ISR 写入的影子比较值到本次重载才生效。 */</span><span class="codeline"><span class="ln" aria-hidden="true">1367</span>	nfo_applied_voltage_alpha = nfo_pending_voltage_alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">1368</span>	nfo_applied_voltage_beta = nfo_pending_voltage_beta;</span></code></pre></div>
+
+<h3>5.3　两路电压混合（可选实测相电压）与直流偏置扣除</h3>
+<p>除了 PWM 重建电压，板子还留了一路<strong>21:1 分压 + RC 低通滤波（τ = 0.952 ms）的相电压 ADC 采样</strong>。默认 <code>g_vsrc_blend = 0</code> 全用 PWM 重建；如果上位机打开实测混合，为了防止切换瞬间电压阶跃冲击磁链，<code>g_vsrc_blend</code> 会在 ISR 里以每拍 <code>0.0005</code> 爬坡（USB 中断只原子写单字节 <code>g_vsrc_target</code>，避免双上下文读到撕裂的 float）。</p>
+<p>继续沿用我们的算例（设某拍混合比例 <code>0.25</code>、实测 α/β 经 RC 滞后旋转补偿后为 <code>(0.300, 0.200) V</code>；并且预定位期间学到的直流零漂偏置为 <code>(0.010, 0) V</code>）：</p>
+<pre class="eq">① 混合（25% 实测 + 75% 重建）：
+   obs_va = 0.136 + 0.25 × (0.300 − 0.136) = 0.177 V
+   obs_vb = 0     + 0.25 × (0.200 − 0)     = 0.050 V
+② 减去学到的直流偏置（直启未确认起转时冻结学习，只减不学，防止把反电势学成零漂）：
+   v_alpha = 0.177 − 0.010 = 0.167 V
+   v_beta  = 0.050 − 0     = 0.050 V</pre>
+<p>到此为止，送进 NFO 的一对同拍输入全部算齐：电压 <code>(0.167, 0.050) V</code>，电流 <code>(0.503540, 0) A</code>！</p>
+
+<details><summary>展开查看双路混合、RC 相位滞后补偿与偏置学习源码（foc.c:372–378, 1372–1437）</summary>
+<div class="codebox"><header><a href="../foc/core/outer/src/foc.c">foc/core/outer/src/foc.c</a><span>372–378、1372–1437 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">372</span>void foc_set_vsrc_measured(uint8_t on)</span><span class="codeline"><span class="ln" aria-hidden="true">373</span>{</span><span class="codeline"><span class="ln" aria-hidden="true">376</span>	g_vsrc_target = on ? 1U : 0U;</span><span class="codeline"><span class="ln" aria-hidden="true">377</span>	FOC.vsrc_measured = g_vsrc_target;</span><span class="codeline"><span class="ln" aria-hidden="true">378</span>}</span>
+<span class="codeline"><span class="ln" aria-hidden="true">...</span></span><span class="codeline"><span class="ln" aria-hidden="true">1372</span>	if (g_vsrc_blend &lt; (float)g_vsrc_target) {</span><span class="codeline"><span class="ln" aria-hidden="true">1373</span>		g_vsrc_blend += FOC_VSRC_BLEND_STEP;</span><span class="codeline"><span class="ln" aria-hidden="true">1374</span>		if (g_vsrc_blend &gt; 1.0f) g_vsrc_blend = 1.0f;</span><span class="codeline"><span class="ln" aria-hidden="true">1376</span>	} else if (g_vsrc_blend &gt; (float)g_vsrc_target) {</span><span class="codeline"><span class="ln" aria-hidden="true">1377</span>		g_vsrc_blend -= FOC_VSRC_BLEND_STEP;</span><span class="codeline"><span class="ln" aria-hidden="true">1378</span>		if (g_vsrc_blend &lt; 0.0f) g_vsrc_blend = 0.0f;</span><span class="codeline"><span class="ln" aria-hidden="true">1380</span>	}</span><span class="codeline"><span class="ln" aria-hidden="true">1382</span>	if (g_vsrc_blend &gt; 0.0f) {</span><span class="codeline"><span class="ln" aria-hidden="true">1383</span>		const float kv = (3.3f / 65536.0f) * FOC_VPHASE_DIVIDER;</span><span class="codeline"><span class="ln" aria-hidden="true">1384</span>		float va = ((float)FOC.va_raw - FOC.Va_midpoint) * kv;</span><span class="codeline"><span class="ln" aria-hidden="true">1385</span>		float vb = ((float)FOC.vb_raw - FOC.Vb_midpoint) * kv;</span><span class="codeline"><span class="ln" aria-hidden="true">1386</span>		float vc = ((float)FOC.vc_raw - FOC.Vc_midpoint) * kv;</span><span class="codeline"><span class="ln" aria-hidden="true">1387</span>		float ma = (2.0f * va - vb - vc) * (1.0f / 3.0f);</span><span class="codeline"><span class="ln" aria-hidden="true">1388</span>		float mb = (vb - vc) * ONE_BY_SQRT3;</span><span class="codeline"><span class="ln" aria-hidden="true">1398</span>		float wt = phase_vel * FOC.vsrc_tau;</span><span class="codeline"><span class="ln" aria-hidden="true">1399</span>		if (wt &gt; 1.5f) wt = 1.5f; else if (wt &lt; -1.5f) wt = -1.5f;</span><span class="codeline"><span class="ln" aria-hidden="true">1403</span>		float ca = ma - wt * mb;</span><span class="codeline"><span class="ln" aria-hidden="true">1404</span>		float cb = mb + wt * ma;</span><span class="codeline"><span class="ln" aria-hidden="true">1408</span>		obs_va += g_vsrc_blend * (FOC_VMEAS_SIGN * ca - obs_va);</span><span class="codeline"><span class="ln" aria-hidden="true">1409</span>		obs_vb += g_vsrc_blend * (FOC_VMEAS_SIGN * cb - obs_vb);</span><span class="codeline"><span class="ln" aria-hidden="true">1410</span>	}</span><span class="codeline"><span class="ln" aria-hidden="true">1417</span>		const float dc_gain = M_2PI * CURRENT_MEASURE_PERIOD;</span><span class="codeline"><span class="ln" aria-hidden="true">1418</span>		float emf_alpha = obs_va - Config.phase_resistance * i_alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">1419</span>		float emf_beta = obs_vb - Config.phase_resistance * i_beta;</span><span class="codeline"><span class="ln" aria-hidden="true">1420</span>		float interval_va = obs_va;</span><span class="codeline"><span class="ln" aria-hidden="true">1421</span>		float interval_vb = obs_vb;</span><span class="codeline"><span class="ln" aria-hidden="true">1422</span>		bool acquiring = g_sl.state == SL_NFO &amp;&amp; g_sl.direct &amp;&amp; !g_sl.acquired;</span><span class="codeline"><span class="ln" aria-hidden="true">1426</span>		if (!acquiring) {</span><span class="codeline"><span class="ln" aria-hidden="true">1427</span>			nfo_emf_dc_alpha += dc_gain * (emf_alpha - nfo_emf_dc_alpha);</span><span class="codeline"><span class="ln" aria-hidden="true">1428</span>			nfo_emf_dc_beta += dc_gain * (emf_beta - nfo_emf_dc_beta);</span><span class="codeline"><span class="ln" aria-hidden="true">1431</span>		}</span><span class="codeline"><span class="ln" aria-hidden="true">1432</span>		obs_va -= nfo_emf_dc_alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">1433</span>		obs_vb -= nfo_emf_dc_beta;</span><span class="codeline"><span class="ln" aria-hidden="true">1436</span>		foc_nfo_observe(obs_va, obs_vb, i_alpha, i_beta, phase, phase_vel);</span></code></pre></div>
+<div class="tablebox"><table class="steps">
+<thead><tr><th>行</th><th>算出的量</th><th>为什么这样写</th></tr></thead>
+<tbody>
+<tr><td>1398–1404</td><td class="expr">ca = ma − wt·mb<br>cb = mb + wt·ma</td><td>硬件 RC 滤波会让基波电压相位滞后 <code>ωτ</code>。用 <code>(1 + jωτ)</code> 复数乘法正向转回，只补基波不放大 20 kHz 开关毛刺。</td></tr>
+<tr><td>1418–1431</td><td class="expr">先减 R·i 再学偏置</td><td><code>R·i</code> 是真实电阻压降，不是零漂；且 <code>interval_va/vb</code> 刻意在减偏前保存，留给第 08 章双窗口转动确认用。</td></tr>
+</tbody></table></div>
+</details>
+</section>
+
+<!-- ==================== 06 ==================== -->
+<section id="lesson-nfo">
+<span class="stage-pill">阶段三 · 核心观测器算法</span>
+<h2>06　核心中的核心：从“磁链圆”到 NFO 逐行精读</h2>
+<p>终于来到整套算法的核心！在读任何一行 <code>nfo.c</code> 之前，先花两分钟看懂它的物理画面——只要记住一张“磁链圆”的图，后面 200 行代码全都是直观的几何加减法。</p>
+
+<h3>6.1　“磁链”是什么？为什么电压减电阻压降能积分出角度？</h3>
+<p>把磁链 <code>ψ</code> 想成<strong>“穿过线圈的磁场箭头”</strong>，单位是韦伯 <code>Wb = V·s</code>（也就是“电压 × 时间”）。在静止 αβ 平面里，电机满足两条极其简单的方程：</p>
+<pre class="eq">① 定子总磁链的变化率 = 加上的电压 − 电阻消耗的电压：
+   d(ψs)/dt = v − R·i
+
+② 总磁链 ψs 由两部分组成：转子永磁体那一份 ψm + 绕组电流自己电感产生的一份 L·i
+   ψs = ψm + L·i   ⇒   ψm = ψs − L·i</pre>
+<p>看明白了吗？NFO 的主线就是两句话：<strong>先用 <code>v − R·i</code> 随时间积分出总磁链 <code>ψs</code>；再减去 <code>L·i</code> 剥离掉电流的干扰，剩下的 <code>ψm</code> 就是磁铁自己的箭头！它的方向就是转子角度 <code>θ</code>！</strong></p>
+
+<h3>6.2　为什么纯积分一定会漂飞？NFO 的“非线性”绝招</h3>
+<p>如果只做 <code>ψs += (v − R·i) · T</code>，现实里一定失败：哪怕输入电压只多出 <code>0.010 V</code> 的微小零漂，积分 <code>0.1 秒</code> 就会累积出 <code>0.010 × 0.1 = 1000 µWb</code> 的假磁链——比整块永磁体的 <code>650 µWb</code> 还要大，箭头直接飞出屏幕！</p>
+<p><strong>NFO 的聪明之处在于利用了一个已知事实：永磁体的磁链长度（半径）永远等于标定常数 <code>λ = 650 µWb</code>！</strong></p>
+
+<figure class="svg-card">
+  <svg viewBox="0 0 880 260" role="img" aria-label="NFO 磁链圆与径向校正示意图">
+    <defs>
+      <marker id="arr-t" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#006964"/></marker>
+      <marker id="arr-o" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#c96b14"/></marker>
+      <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2c5985"/></marker>
+    </defs>
+    <rect x="8" y="8" width="864" height="244" rx="8" fill="#f7fbfc" stroke="#d3e0e6"/>
+    <!-- Left circle diagram -->
+    <line x1="60" y1="135" x2="360" y2="135" stroke="#b9cbd4" stroke-width="1.2"/>
+    <line x1="200" y1="22" x2="200" y2="240" stroke="#b9cbd4" stroke-width="1.2"/>
+    <text x="364" y="139" font-size="12" fill="#455d6d">α</text>
+    <text x="205" y="28" font-size="12" fill="#455d6d">β</text>
+    <circle cx="200" cy="135" r="95" fill="none" stroke="#459a95" stroke-width="1.8" stroke-dasharray="5 4"/>
+    <text x="268" y="54" font-size="11.5" font-weight="700" fill="#006964">参考磁链圆 半径 λ = 650 µWb</text>
+
+    <!-- Vectors -->
+    <!-- z_old (short): angle ~ -25deg -> (74, -35) -->
+    <line x1="200" y1="135" x2="274" y2="98" stroke="#006964" stroke-width="2.6" marker-end="url(#arr-t)"/>
+    <text x="228" y="110" font-size="12" font-weight="700" fill="#006964">ψm (600 µWb)</text>
+    <!-- radial push along same line -->
+    <line x1="274" y1="98" x2="294" y2="88" stroke="#c96b14" stroke-width="2.6" marker-end="url(#arr-o)"/>
+    <text x="298" y="86" font-size="11.5" font-weight="700" fill="#c96b14">短了→沿原方向往外推</text>
+
+    <!-- L*i vector from tip -->
+    <line x1="274" y1="98" x2="310" y2="108" stroke="#2c5985" stroke-width="2" marker-end="url(#arr-b)"/>
+    <text x="292" y="124" font-size="11.5" fill="#2c5985">+ L·i = ψs</text>
+
+    <!-- Right explanation panel -->
+    <rect x="425" y="28" width="420" height="202" rx="7" fill="#fff" stroke="#d3e0e6"/>
+    <text x="443" y="54" font-size="13.5" font-weight="700" fill="#14424c">为什么叫“非线性”磁链观测器？</text>
+    <text x="443" y="80" font-size="12.5" fill="#172632">1. 先算出长度平方差：radial_error = λ² − (zα² + zβ²)</text>
+    <text x="443" y="103" font-size="12.5" fill="#172632">2. 正数说明短了（圆内），负数说明长了（圆外）</text>
+    <text x="443" y="126" font-size="12.5" fill="#172632">3. 校正项 = k · z · (λ² − |z|²)  ← z 乘自己平方，是非线性的</text>
+    <text x="443" y="152" font-size="12.5" fill="#006964" font-weight="700">关键特性：校正箭头严格沿着 z 自身方向（只拉长短、绝不扭歪角度！）</text>
+    <text x="443" y="178" font-size="12" fill="#455d6d">• 低速带宽只设 1 Hz：太强会把带偏差的停转状态也强行拉回圆上误报有效</text>
+    <text x="443" y="199" font-size="12" fill="#455d6d">• 高速(8→24 Hz)平滑升到 8 Hz，有力压住高电频占空比残差导致的磁链偏移</text>
+    <text x="443" y="220" font-size="12" fill="#455d6d">• 积分用梯形法则（两端变化率求平均），3000 rpm 每圈仅 28.6 拍仍保持精度</text>
+  </svg>
+  <figcaption>NFO 的所有秘密都在这张图里：电压推动磁链沿着圆周旋转，径向校正把飞出去或缩进去的箭头沿着半径推回 650 µWb 的圆周上。</figcaption>
+</figure>
+
+<h3>6.3　接上第 03–05 章同一组数，逐行精读 <code>nfo.c</code></h3>
+<p>回顾前面一路算下来的结果：本拍电压 <code>(0.167, 0.050) V</code>，本拍电流 <code>(0.503540, 0) A</code>。电机参数 <code>R = 0.020 Ω, L = 6 µH, λ = 650 µWb</code>。假设上一拍存下的旧总磁链为 <code>(603.02124, 0) µWb</code>，旧导数为 <code>(0.200, 0.050) V</code>，现在低速区径向带宽为 <code>1 Hz</code>（<code>radial_gain ≈ 7,435,722</code>）。</p>
+
+<div class="codebox"><header><a href="../foc/core/outer/src/nfo.c">foc/core/outer/src/nfo.c</a><span>82–90、134–140、157–181 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">82</span>	observer-&gt;resistance = resistance;</span><span class="codeline"><span class="ln" aria-hidden="true">83</span>	observer-&gt;inductance = inductance;</span><span class="codeline"><span class="ln" aria-hidden="true">84</span>	observer-&gt;flux_linkage = flux_linkage;</span><span class="codeline"><span class="ln" aria-hidden="true">85</span>	observer-&gt;flux_squared = flux_linkage * flux_linkage;</span><span class="codeline"><span class="ln" aria-hidden="true">86</span>	observer-&gt;flux_inverse = 1.0f / flux_linkage;</span><span class="codeline"><span class="ln" aria-hidden="true">87</span>	observer-&gt;radial_gain = (NFO_TWO_PI * NFO_RADIAL_BANDWIDTH_HZ) /</span><span class="codeline"><span class="ln" aria-hidden="true">88</span>			 (2.0f * observer-&gt;flux_squared);</span><span class="codeline"><span class="ln" aria-hidden="true">89</span>	observer-&gt;integrator_gain = 0.5f * period;</span><span class="codeline"><span class="ln" aria-hidden="true">90</span>	observer-&gt;period = period;</span>
+<span class="codeline"><span class="ln" aria-hidden="true">...</span></span><span class="codeline"><span class="ln" aria-hidden="true">134</span>	float current_flux_alpha = observer-&gt;inductance * current_alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">135</span>	float current_flux_beta = observer-&gt;inductance * current_beta;</span><span class="codeline"><span class="ln" aria-hidden="true">136</span>	float magnet_flux_alpha = observer-&gt;flux_alpha - current_flux_alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">137</span>	float magnet_flux_beta = observer-&gt;flux_beta - current_flux_beta;</span><span class="codeline"><span class="ln" aria-hidden="true">138</span>	float radial_error = observer-&gt;flux_squared -</span><span class="codeline"><span class="ln" aria-hidden="true">139</span>		(magnet_flux_alpha * magnet_flux_alpha +</span><span class="codeline"><span class="ln" aria-hidden="true">140</span>		 magnet_flux_beta * magnet_flux_beta);</span>
+<span class="codeline"><span class="ln" aria-hidden="true">...</span></span><span class="codeline"><span class="ln" aria-hidden="true">157</span>	float derivative_alpha = voltage_alpha - observer-&gt;resistance * current_alpha +</span><span class="codeline"><span class="ln" aria-hidden="true">158</span>		radial_gain * magnet_flux_alpha * radial_error;</span><span class="codeline"><span class="ln" aria-hidden="true">159</span>	float derivative_beta = voltage_beta - observer-&gt;resistance * current_beta +</span><span class="codeline"><span class="ln" aria-hidden="true">160</span>		radial_gain * magnet_flux_beta * radial_error;</span><span class="codeline"><span class="ln" aria-hidden="true">161</span>	float flux_alpha = observer-&gt;flux_alpha + observer-&gt;integrator_gain *</span><span class="codeline"><span class="ln" aria-hidden="true">162</span>		(derivative_alpha + observer-&gt;derivative_alpha);</span><span class="codeline"><span class="ln" aria-hidden="true">163</span>	float flux_beta = observer-&gt;flux_beta + observer-&gt;integrator_gain *</span><span class="codeline"><span class="ln" aria-hidden="true">164</span>		(derivative_beta + observer-&gt;derivative_beta);</span>
+<span class="codeline"><span class="ln" aria-hidden="true">...</span></span><span class="codeline"><span class="ln" aria-hidden="true">172</span>	observer-&gt;flux_alpha = flux_alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">173</span>	observer-&gt;flux_beta = flux_beta;</span><span class="codeline"><span class="ln" aria-hidden="true">174</span>	observer-&gt;derivative_alpha = derivative_alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">175</span>	observer-&gt;derivative_beta = derivative_beta;</span><span class="codeline"><span class="ln" aria-hidden="true">176</span>	magnet_flux_alpha = flux_alpha - current_flux_alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">177</span>	magnet_flux_beta = flux_beta - current_flux_beta;</span><span class="codeline"><span class="ln" aria-hidden="true">178</span>	observer-&gt;flux_magnitude = sqrtf(magnet_flux_alpha * magnet_flux_alpha +</span><span class="codeline"><span class="ln" aria-hidden="true">179</span>					  magnet_flux_beta * magnet_flux_beta);</span><span class="codeline"><span class="ln" aria-hidden="true">180</span>	observer-&gt;cosine = magnet_flux_alpha * observer-&gt;flux_inverse;</span><span class="codeline"><span class="ln" aria-hidden="true">181</span>	observer-&gt;sine = magnet_flux_beta * observer-&gt;flux_inverse;</span></code></pre></div>
+
+<h4>逐行读法（沿统一算例核对）</h4>
+<div class="tablebox"><table class="steps">
+<thead><tr><th>行</th><th>本拍算出的数字</th><th>为什么这样写 / 物理含义</th></tr></thead>
+<tbody>
+<tr><td>85–89</td><td class="expr">ψf² = 0.000650²<br>1/ψf ≈ 1538.46<br>radial_gain ≈ 7,435,722<br>integrator_gain = 25 µs</td><td>初始化时把平方、倒数、梯形半步长 <code>dt/2</code> 提前算好。MCU 上乘法比除法快一个数量级，且除 <code>2ψf²</code> 让环路带宽固定为 <code>1 Hz</code>，换电机改 <code>ψf</code> 不必重调增益。</td></tr>
+<tr><td>134–135</td><td class="expr">L·iα = 6µH×0.50354 = 3.02124 µWb<br>L·iβ = 0 µWb</td><td>电流自己在绕组电感里产生的自产磁链。局部变量只在当拍用一次，不进结构体。</td></tr>
+<tr><td>136–137</td><td class="expr">zα旧 = 603.02124 − 3.02124 = 600 µWb<br>zβ旧 = 0 µWb</td><td><strong>用上一拍存下的旧总磁链</strong>减去本拍电流磁链，得到暂估的永磁磁链 <code>z</code>。</td></tr>
+<tr><td>138–140</td><td class="expr">e = 650² − (600²+0²)<br>= +62500 (µWb)² = +6.25e-8 Wb²</td><td>目标长度平方减去估计长度平方（省一次开方）。正值说明估短了 50 µWb，需要往外补。</td></tr>
+<tr><td>157–160</td><td class="expr">dα新 = 0.167 − 0.0100708 + 0.00027884<br>= 0.15720804 V<br>dβ新 = 0.050 − 0 + 0 = 0.050 V</td><td><code>v − R·i</code> 加上微小的径向虚拟修正电压 <code>radial_gain × z × e</code>。因为 <code>zβ=0</code>，β 轴校正项为 0。</td></tr>
+<tr><td>161–164</td><td class="expr">ψα新 = 603.02124 + 25µs×(0.15720804 + 0.200)<br>= 611.95144 µWb<br>ψβ新 = 0 + 25µs×(0.050+0.050) = 2.50 µWb</td><td><strong>梯形积分：</strong>把本拍新导数和上拍旧导数取平均，再乘 <code>50 µs</code>。比起矩形积分（一阶误差），3000 rpm 高电频下圆半径不会系统性缩水。</td></tr>
+<tr><td>172–175</td><td class="expr">状态落盘（在 isfinite 校验之后）</td><td>只有确认没出现 NaN/Inf 才写回 <code>observer-&gt;</code>，避免一帧异常污染永久状态。</td></tr>
+<tr><td>176–181</td><td class="expr">zα新 = 611.95144 − 3.02124 = 608.93020 µWb<br>zβ新 = 2.50 µWb<br>|z| ≈ 608.93533 µWb<br>cos ≈ 0.936816, sin ≈ 0.003846</td><td>用<strong>新总磁链</strong>扣回 <code>L·i</code> 得到新磁铁磁链。注意 180–181 行除以的是标定 <code>ψf</code> 而不是 <code>|z|</code>：方向比值不变，而向量长度 <code>|z|/ψf</code> 顺便反映“磁链健康度”。</td></tr>
+</tbody></table></div>
+
+<details><summary>第一次开机上电没有“上一拍磁链”，起点怎么来？（nfo.c:103–109）</summary>
+<p>启动时先通过预定位把转子吸到一个已知电角度 <code>seed_phase</code>（比如 0 rad），此时真值已知，直接由 <code>ψs[0] = L·i + ψf·(cos θseed, sin θseed)</code> 反推出初始总磁链，再令导数初值为 <code>v − R·i</code> 即可。</p>
+<div class="codebox"><header><a href="../foc/core/outer/src/nfo.c">foc/core/outer/src/nfo.c</a><span>103–109 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">103</span>	float cosine = cosf(seed_phase);</span><span class="codeline"><span class="ln" aria-hidden="true">104</span>	float sine = sinf(seed_phase);</span><span class="codeline"><span class="ln" aria-hidden="true">105</span>	observer-&gt;flux_alpha = inductance * current_alpha + flux_linkage * cosine;</span><span class="codeline"><span class="ln" aria-hidden="true">106</span>	observer-&gt;flux_beta = inductance * current_beta + flux_linkage * sine;</span><span class="codeline"><span class="ln" aria-hidden="true">107</span>	observer-&gt;derivative_alpha = voltage_alpha - resistance * current_alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">108</span>	observer-&gt;derivative_beta = voltage_beta - resistance * current_beta;</span><span class="codeline"><span class="ln" aria-hidden="true">109</span>	observer-&gt;phase = wrap_phase(seed_phase);</span></code></pre></div>
+</details>
+
+<!-- Interactive Widget 2: Single-Step NFO Calculator -->
+<div class="widget" id="nfo-calc">
+  <div class="widget-head">
+    <strong>交互手算台：改一改输入，实时核对 NFO 这一拍的每一个中间数</strong>
+    <div>
+      <button type="button" class="btn primary" id="nc-load-main">加载主算例（06章）</button>
+      <button type="button" class="btn" id="nc-load-a05">加载 A05 交叉算例</button>
+    </div>
+  </div>
+  <div class="widget-controls">
+    <label>vα (V)：<input type="number" id="nc-va" step="0.001" value="0.167"></label>
+    <label>vβ (V)：<input type="number" id="nc-vb" step="0.001" value="0.050"></label>
+    <label>iα (A)：<input type="number" id="nc-ia" step="0.001" value="0.50354"></label>
+    <label>iβ (A)：<input type="number" id="nc-ib" step="0.001" value="0"></label>
+    <label>旧 ψα (µWb)：<input type="number" id="nc-fa" step="0.1" value="603.02124"></label>
+    <label>旧 ψβ (µWb)：<input type="number" id="nc-fb" step="0.1" value="0"></label>
+    <label>旧 dα (V)：<input type="number" id="nc-da" step="0.01" value="0.200"></label>
+    <label>旧 dβ (V)：<input type="number" id="nc-db" step="0.01" value="0.050"></label>
+  </div>
+  <div class="readout-grid">
+    <div class="readout"><small>电流自产磁链 L·i (µWb)</small><code id="nc-li">—</code></div>
+    <div class="readout"><small>暂估永磁磁链 z旧 (µWb)</small><code id="nc-zold">—</code></div>
+    <div class="readout"><small>径向平方差 e (µWb)²</small><code id="nc-err">—</code></div>
+    <div class="readout"><small>新导数 d新 (V)</small><code id="nc-dnew">—</code></div>
+    <div class="readout"><small>新总磁链 ψs新 (µWb)</small><code id="nc-fnew">—</code></div>
+    <div class="readout"><small>输出永磁磁链 z新 (µWb)</small><code id="nc-znew">—</code></div>
+    <div class="readout"><small>磁链模长 |z| (µWb)</small><code id="nc-mag">—</code></div>
+    <div class="readout"><small>输出 (cos, sin) 与角度</small><code id="nc-cs">—</code></div>
+  </div>
+</div>
+</section>
+
+<!-- ==================== 07 ==================== -->
+<section id="lesson-pll">
+<span class="stage-pill">阶段三 · 核心观测器算法</span>
+<h2>07　从磁链矢量到可用角度与转速：PLL 锁相环与有效性判据</h2>
+<p>上一章末尾，NFO 输出了一对归一化的坐标 <code>cosine ≈ 0.936816, sine ≈ 0.003846</code>，对应磁链直接方向约 <code>0.004106 rad</code>（0.235°）。你可能会问：<em>既然已经有了方向，直接 <code>atan2(sine, cosine)</code> 不就能当转子角度用了吗？为什么还要再套一个 PLL？</em></p>
+<p>原因有两个：① <strong>电流环需要速度 <code>phase_vel</code></strong>（用于算反电势前馈、RC 滤波补偿、采样延迟外推），而直接对相邻两拍角度相减除以 50 µs，会把 0.1° 的 ADC 噪声瞬间放大成好几百 rad/s 的毛刺；② <strong>PLL 自带“预测+纠偏”惯性</strong>：先按当前估计速度往前推角度，再根据真实磁链与估计角度的偏差轻轻修速度。</p>
+
+<h3>7.1　交叉乘积鉴相器 + 四拍分频 PI</h3>
+<p>怎么量“估计角 <code>θ̂</code> 落后磁链方向多少”？做一次正弦差鉴相：<code>error = sine · cos(θ̂) − cosine · sin(θ̂) ≈ sin(θ_flux − θ̂)</code>。当误差较小时，它几乎就等于角度差（单位 rad）！接着 PLL 用标准二阶阻尼公式（自然频率 <code>45 Hz</code>，阻尼比 <code>0.7071</code>）调速度：</p>
+<ul>
+  <li><strong>速度 PI 每 4 拍才更新一次（<code>pll_dt = 200 µs</code>）：</strong> 把 4 拍误差积在一起相当于降噪平均，低速时不被单拍毛刺带偏。</li>
+  <li><strong>速度分成快慢两路滤波：</strong> <code>phase_vel</code>（200 Hz 低通）专门用来每拍推进角度，几乎无滞后；<code>lock_speed</code>（4 Hz 低通）平滑得多，专门给日志和失锁诊断看。</li>
+  <li><strong>角度每一拍（50 µs）都推进：</strong> 就算这拍没轮到更新速度 PI，角度也继续按 <code>phase += phase_vel × 50 µs</code> 往前走并回绕到 <code>[−π, π)</code>。</li>
+</ul>
+
+<p>接上第 06 章数值，假设本拍刚好凑满第 4 拍，旧 PLL 角与速度均为 <code>0</code>：</p>
+<pre class="eq">鉴相误差 e = 0.00384615 × cos(0) − 0.93681569 × sin(0) = +0.00384615
+kp = 2 × 0.70710678 × (2π × 45) ≈ 399.8595，  ki = (2π × 45)² ≈ 79,943.80
+PI 输出 raw speed = 399.8595 × 0.00384615 + 79943.80 × 0.000200 × 0.00384615 ≈ 1.5994162 rad/s
+200 Hz 快滤波权重 ≈ 0.200849  →  phase_vel = 0 + 0.200849 × 1.5994162 ≈ 0.321241 rad/s
+本拍推进角度：phase = 0 + 0.321241 × 0.000050 ≈ 0.000016062 rad</pre>
+
+<div class="codebox"><header><a href="../foc/core/outer/src/nfo.c">foc/core/outer/src/nfo.c</a><span>91–101、187–214 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">91</span>	observer-&gt;speed_limit = max_electrical_speed;</span><span class="codeline"><span class="ln" aria-hidden="true">92</span>	observer-&gt;pll_dt = (float)NFO_PLL_DIVIDER * period;</span><span class="codeline"><span class="ln" aria-hidden="true">93</span>	float natural_frequency = NFO_TWO_PI * NFO_PLL_NATURAL_HZ;</span><span class="codeline"><span class="ln" aria-hidden="true">94</span>	observer-&gt;pll_kp = 2.0f * NFO_PLL_DAMPING * natural_frequency;</span><span class="codeline"><span class="ln" aria-hidden="true">95</span>	observer-&gt;pll_ki = natural_frequency * natural_frequency;</span>
+<span class="codeline"><span class="ln" aria-hidden="true">...</span></span><span class="codeline"><span class="ln" aria-hidden="true">187</span>	if (++observer-&gt;pll_divider &gt;= NFO_PLL_DIVIDER) {</span><span class="codeline"><span class="ln" aria-hidden="true">188</span>		observer-&gt;pll_divider = 0U;</span><span class="codeline"><span class="ln" aria-hidden="true">189</span>		float sine_phase = sin_f32(observer-&gt;phase);</span><span class="codeline"><span class="ln" aria-hidden="true">190</span>		float cosine_phase = cos_f32(observer-&gt;phase);</span><span class="codeline"><span class="ln" aria-hidden="true">191</span>		float error = observer-&gt;sine * cosine_phase -</span><span class="codeline"><span class="ln" aria-hidden="true">192</span>			      observer-&gt;cosine * sine_phase;</span><span class="codeline"><span class="ln" aria-hidden="true">193</span>		float integral = observer-&gt;pll_integral +</span><span class="codeline"><span class="ln" aria-hidden="true">194</span>			observer-&gt;pll_ki * observer-&gt;pll_dt * error;</span><span class="codeline"><span class="ln" aria-hidden="true">195</span>		observer-&gt;pll_integral = clamp(integral, -observer-&gt;speed_limit,</span><span class="codeline"><span class="ln" aria-hidden="true">196</span>					       observer-&gt;speed_limit);</span><span class="codeline"><span class="ln" aria-hidden="true">197</span>		float speed = observer-&gt;pll_integral + observer-&gt;pll_kp * error;</span><span class="codeline"><span class="ln" aria-hidden="true">198</span>		float speed_limited = clamp(speed, -observer-&gt;speed_limit,</span><span class="codeline"><span class="ln" aria-hidden="true">199</span>					    observer-&gt;speed_limit);</span><span class="codeline"><span class="ln" aria-hidden="true">200</span>		observer-&gt;phase_vel -= observer-&gt;pll_speed_filter_gain *</span><span class="codeline"><span class="ln" aria-hidden="true">201</span>			(observer-&gt;phase_vel - speed_limited);</span><span class="codeline"><span class="ln" aria-hidden="true">202</span>		observer-&gt;lock_speed += observer-&gt;pll_lock_speed_gain *</span><span class="codeline"><span class="ln" aria-hidden="true">203</span>			(observer-&gt;phase_vel - observer-&gt;lock_speed);</span><span class="codeline"><span class="ln" aria-hidden="true">204</span>	}</span><span class="codeline"><span class="ln" aria-hidden="true">205</span></span><span class="codeline"><span class="ln" aria-hidden="true">206</span>	observer-&gt;phase = wrap_phase(observer-&gt;phase +</span><span class="codeline"><span class="ln" aria-hidden="true">207</span>				     observer-&gt;phase_vel * observer-&gt;period);</span><span class="codeline"><span class="ln" aria-hidden="true">208</span>	float minimum_flux = 0.5f * observer-&gt;flux_linkage;</span><span class="codeline"><span class="ln" aria-hidden="true">209</span>	float maximum_flux = 1.5f * observer-&gt;flux_linkage;</span><span class="codeline"><span class="ln" aria-hidden="true">210</span>	observer-&gt;valid = observer-&gt;flux_magnitude &gt;= minimum_flux &amp;&amp;</span><span class="codeline"><span class="ln" aria-hidden="true">211</span>			   observer-&gt;flux_magnitude &lt;= maximum_flux &amp;&amp;</span><span class="codeline"><span class="ln" aria-hidden="true">212</span>			   fabsf(observer-&gt;phase_vel) &gt;=</span><span class="codeline"><span class="ln" aria-hidden="true">213</span>			   NFO_TWO_PI * NFO_PLL_MIN_ELECTRICAL_HZ;</span><span class="codeline"><span class="ln" aria-hidden="true">214</span>	return true;</span></code></pre></div>
+
+<h4>逐行读法</h4>
+<div class="tablebox"><table class="steps">
+<thead><tr><th>行</th><th>这一行算出的量</th><th>为什么这样写 / 工程细节</th></tr></thead>
+<tbody>
+<tr><td>187–192</td><td class="expr">error = +0.00384615</td><td>每 4 拍进来鉴相一次。磁链领先 PLL 时 <code>error &gt; 0</code>，驱动速度往上追。</td></tr>
+<tr><td>193–203</td><td class="expr">phase_vel = 0.321241 rad/s</td><td>积分与输出双限幅防积分饱和；快慢两路低通分别服务“角度推进”和“稳态诊断”。</td></tr>
+<tr><td>206–207</td><td class="expr">phase = 0.000016062 rad</td><td><strong>每拍都执行</strong>，确保两次测速之间角度平滑连续。</td></tr>
+<tr><td>208–214</td><td class="expr">valid = false（转速不足）</td><td>虽然本例磁链长度 <code>608.9 µWb</code> 落在 <code>[325, 975] µWb</code> 合格区内，但电角速度只有 <code>0.32 rad/s</code>，低于 <code>10 Hz（62.8 rad/s）</code> 门槛，因此暂不报 valid。<strong><code>return true</code> 只代表没算炸，<code>valid</code> 才代表角度敢用。</strong></td></tr>
+</tbody></table></div>
+</section>
+
+<!-- ==================== 08 ==================== -->
+<section id="lesson-startup">
+<span class="stage-pill">阶段四 · 起转、交接与调机</span>
+<h2>08　静止时没信号怎么办：预定位、转动确认与 I/f 助启动</h2>
+<p>看到这里，你已经完全懂了电机转起来之后 NFO 是如何工作的。但在实际调机时，90% 的崩溃都发生在<strong>从静止刚启动的前 1 秒钟</strong>！原因很现实：转子停着时，反电势是 0，但永磁体磁链 <code>650 µWb</code> 依然存在，观测器甚至会算出一份“长度合格”的假信号。</p>
+
+<h3>8.1　第一步：预定位（SL_ALIGN）——先把转子吸到已知角度</h3>
+<p>上电瞬间谁也不知道转子停在哪。所以任何无感路径第一件事都是<strong>预定位</strong>：固定一个角度不动，通入直流电流（例如 3 A），强行把转子磁铁吸到那个已知方向，顺便把电压零漂 <code>nfo_emf_dc</code> 学出来。</p>
+
+<h3>8.2　第二步：直启（SL_NFO）与“双窗口差分”转动确认</h3>
+<p>预定位结束后，直启模式把刚才吸住的定位角“播种”给 NFO，试着用转矩带转电机。怎么防止电机根本堵死了却被观测器误以为在转？工程里用了 <code>nfo_motion_step()</code> 做<strong>真转动验证</strong>：</p>
+<ol class="plain-step">
+  <li>每 <code>75 拍 = 3.75 ms</code> 划一个时间窗，分别累加“由电压电流直接算出的永磁磁链变化 <code>Δz</code>”和“观测器旋转模型预测出的磁链变化”。</li>
+  <li><strong>为什么把相邻两个等长窗相减？</strong> 假设输入里混了恒定 <code>0.010 V</code> 直流偏置，前窗和后窗都会多出 <code>3 µWb</code> 的同方向假增量。两窗一相减：<code>(15 + 3) − (10 + 3) = 5 µWb</code>，共同偏置直接抵消！</li>
+  <li>只有当“实测净变化”和“模型净变化”都严格大于两者残差（<code>|E|² &lt; |M|² && |E|² &lt; |P|²</code>），且电频率过 10 Hz 并连续保持 150 拍（7.5 ms）和 0.20 s 稳定期，才算真正直启站稳。</li>
+</ol>
+
+<details><summary>展开查看直启播种与双窗口差分确认源码（foc.c:1959–1974, nfo.c:239–289）</summary>
+<div class="codebox"><header><a href="../foc/core/outer/src/foc.c">foc/core/outer/src/foc.c</a><span>1959–1974 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">1959</span>		sl_step(&amp;g_sl, CURRENT_MEASURE_PERIOD, quality,</span><span class="codeline"><span class="ln" aria-hidden="true">1960</span>			sl_nfo_phase, sl_nfo_vel);</span><span class="codeline"><span class="ln" aria-hidden="true">1961</span>		if (g_sl.direct &amp;&amp; (g_sl.state == SL_FAILED ||</span><span class="codeline"><span class="ln" aria-hidden="true">1962</span>				    g_sl.state == SL_ABORTED))</span><span class="codeline"><span class="ln" aria-hidden="true">1963</span>			foc_try_start_assist();</span>
+<span class="codeline"><span class="ln" aria-hidden="true">1965</span>		if (prev == SL_ALIGN &amp;&amp; g_sl.direct &amp;&amp; g_sl.state == SL_NFO) {</span><span class="codeline"><span class="ln" aria-hidden="true">1966</span>			/* 用静止角播种，保留已学习的电压偏置和 PWM 电压历史。 */</span><span class="codeline"><span class="ln" aria-hidden="true">1967</span>			foc_nfo_reset_estimate();</span><span class="codeline"><span class="ln" aria-hidden="true">1968</span>			tracked_nfo_phase = g_sl.angle;</span><span class="codeline"><span class="ln" aria-hidden="true">1969</span>			tracked_nfo_vel = 0.0f;</span><span class="codeline"><span class="ln" aria-hidden="true">1970</span>			g_nfo_speed_filt = 0.0f;</span><span class="codeline"><span class="ln" aria-hidden="true">1971</span>			g_nfo_hold_ticks = FOC_SL_SPEED_HOLD_TICKS;</span><span class="codeline"><span class="ln" aria-hidden="true">1972</span>			g_sl_closed = true;</span><span class="codeline"><span class="ln" aria-hidden="true">1973</span>			FOC.Iq_set = 0.0f;</span><span class="codeline"><span class="ln" aria-hidden="true">1974</span>			foc_trace_arm();</span></code></pre></div>
+<div class="codebox"><header><a href="../foc/core/outer/src/nfo.c">foc/core/outer/src/nfo.c</a><span>242–253、275–289 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">242</span>		float di_alpha = current_alpha - motion-&gt;previous_current.alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">243</span>		float di_beta = current_beta - motion-&gt;previous_current.beta;</span><span class="codeline"><span class="ln" aria-hidden="true">244</span>		float i_avg_alpha = current_alpha - 0.5f * di_alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">245</span>		float i_avg_beta = current_beta - 0.5f * di_beta;</span>
+<span class="codeline"><span class="ln" aria-hidden="true">247</span>		motion-&gt;flux_delta.alpha += observer-&gt;period *</span><span class="codeline"><span class="ln" aria-hidden="true">248</span>			(voltage_alpha - observer-&gt;resistance * i_avg_alpha) -</span><span class="codeline"><span class="ln" aria-hidden="true">249</span>			observer-&gt;inductance * di_alpha;</span>
+<span class="codeline"><span class="ln" aria-hidden="true">...</span></span><span class="codeline"><span class="ln" aria-hidden="true">275</span>	if (motion-&gt;have_previous_delta) {</span><span class="codeline"><span class="ln" aria-hidden="true">279</span>		measured_a = delta.alpha - motion-&gt;previous_delta.alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">280</span>		measured_b = delta.beta - motion-&gt;previous_delta.beta;</span><span class="codeline"><span class="ln" aria-hidden="true">281</span>		model_a = model_delta.alpha - motion-&gt;previous_model_delta.alpha;</span><span class="codeline"><span class="ln" aria-hidden="true">282</span>		model_b = model_delta.beta - motion-&gt;previous_model_delta.beta;</span><span class="codeline"><span class="ln" aria-hidden="true">284</span>		error_a = measured_a - model_a;</span><span class="codeline"><span class="ln" aria-hidden="true">285</span>		error_b = measured_b - model_b;</span><span class="codeline"><span class="ln" aria-hidden="true">286</span>		error_sq = error_a * error_a + error_b * error_b;</span><span class="codeline"><span class="ln" aria-hidden="true">287</span>		motion-&gt;confirmed = error_sq &lt; measured_a * measured_a +</span><span class="codeline"><span class="ln" aria-hidden="true">288</span>			measured_b * measured_b &amp;&amp;</span><span class="codeline"><span class="ln" aria-hidden="true">289</span>			error_sq &lt; model_a * model_a + model_b * model_b;</span></code></pre></div>
+</details>
+
+<h3>8.3　第三步：直启 1.5 s 没起来怎么办？I/f 助启动救场</h3>
+<p>如果带了大负载或静摩擦太重，直启 <code>1.50 s</code> 超时还没锁住，<code>foc_try_start_assist()</code> 会救场切入<strong>I/f 强拖升频</strong>（也可以上位机用 <code>0x72</code> 直接进 I/f）：软件不管转子在哪，直接让电流矢量按固定加速度（默认 <code>2 Hz → 80 Hz</code>，每秒加 <code>8 Hz</code>）旋转，像拖拉机一样把转子拖拽到足够快的速度（80 Hz / 14 ≈ 5.714 转/秒），让反电势大到 NFO 稳稳锁住。</p>
+<p>注意助启动时的电流规划细节（<code>foc.c:1625–1632</code>）：限幅取总限流与 I/f 限流较小者 <code>min(8, 5) = 5 A</code>，且从当前正在施加的 <code>FOC.Iq_set</code> 平滑斜坡过渡，绝不突变引发机械撞击。</p>
+</section>
+
+<!-- ==================== 09 ==================== -->
+<section id="lesson-handoff">
+<span class="stage-pill">阶段四 · 起转、交接与调机</span>
+<h2>09　无缝交接：I/f 怎样平稳把控制权交给 NFO</h2>
+<p>I/f 拖到 80 Hz 后，只是“开环硬拽”，效率低且不能随便加减负载。必须把控制角从“软件强行旋转的角”交接给“NFO 估出的真实转子角”。这个瞬间是无感调试里最惊险的一跳。</p>
+
+<h3>9.1　交接条件：为什么必须用“有符号速度差”？</h3>
+<p>首先不能拿“角度差”判接管——因为在 I/f 强拖时，电流主要走在 <code>if_angle</code> 的 q 轴上，空载时转子物理位置本身就会和 <code>if_angle</code> 差出接近 90°！所以代码检查的是<strong>估算电角速度与强制电角速度的差</strong>是否落入容差（<code>±31.416 rad/s</code>，约 5 Hz）。</p>
+<div class="warn">
+  <p><strong>台架实测坑（<code>sensorless.c:450–453</code>）：千万别先取绝对值再做平滑！</strong></p>
+  <p>NFO 速度单拍噪声标准差高达 <code>std ≈ 128 rad/s</code>。如果先算 <code>fabsf(dv)</code> 再一阶低通，平均绝对偏差恒等于 <code>~114 rad/s</code>，永远大于 <code>31.4 rad/s</code> 门限，电机一辈子交接不过去！正确做法是<strong>保留正负号先平滑</strong>（正负噪声互相抵消），再判断 <code>|EMA| ≤ 容差</code>，且偶发无效帧不能把 EMA 清零。</p>
+</div>
+
+<h3>9.2　交接瞬间：不能直接换角，要先把定子电流投影过去</h3>
+<p>假设 I/f 正用 <code>(Id=0, Iq=2 A)</code> 拖着电机转，此刻真实 NFO 角度比 I/f 角超前 <code>30°</code>。如果你一拍之内把控制角直接切成 <code>nfo_phase</code> 却还保持 <code>Iq=2 A</code>，等于让定子里的电流矢量瞬间原地旋转 30°——转矩会猛地咯噔一下甚至失步！</p>
+<p><code>foc_if_handover_current()</code> 的做法非常漂亮：在角度过渡期间（默认 <code>200 拍 = 10 ms</code>），用 Park 变换把旧坐标系下的 <code>(0, hold)</code> 重新投影到新坐标系下的 <code>(Id_new, Iq_new)</code>：</p>
+<pre class="eq">夹角 Δ = 30° → cos(30°) ≈ 0.866025, sin(30°) = 0.5
+新 Id = 0×cos(30°) + 2×sin(30°) = +1.000 A
+新 Iq = −0×sin(30°) + 2×cos(30°) = +1.732 A
+验证长度：1.0² + 1.732² = 4 = 2²  （在定子线圈里还是完全同一股电流，零冲击！）</pre>
+<p>过渡完 10 ms 后，再按斜坡把临时的 <code>Id</code> 退回 0（不产生转矩只发热），同时把速度环积分初值设成当前的 <code>Iq</code>（<code>Controller.vel_integrator = *iq</code>），实现零阶跃进入闭环运行。接管后前 <code>15 ms</code> 还将反电势前馈速度暂时冻结在 I/f 频率上，避免接管瞬间高噪估速乘以小电感（几微亨）拉出十几安培电流尖峰！</p>
+
+<details><summary>展开查看交接判据与电流矢量投影源码（sensorless.c:447–474, foc.c:1635–1664）</summary>
+<div class="codebox"><header><a href="../foc/core/outer/src/sensorless.c">foc/core/outer/src/sensorless.c</a><span>447–474 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">447</span>			if (nfo_valid &amp;&amp; isfinite(nfo_phase) &amp;&amp;</span><span class="codeline"><span class="ln" aria-hidden="true">448</span>			    isfinite(nfo_elec_vel) &amp;&amp;</span><span class="codeline"><span class="ln" aria-hidden="true">449</span>			    nfo_elec_vel * sl-&gt;if_direction &gt; 0.0f) {</span><span class="codeline"><span class="ln" aria-hidden="true">454</span>				float dv = nfo_elec_vel - sl-&gt;elec_vel;</span><span class="codeline"><span class="ln" aria-hidden="true">458</span>				if (sl-&gt;vel_diff_ema &gt; 1.0e8f)</span><span class="codeline"><span class="ln" aria-hidden="true">459</span>					sl-&gt;vel_diff_ema = dv;</span><span class="codeline"><span class="ln" aria-hidden="true">460</span>				else</span><span class="codeline"><span class="ln" aria-hidden="true">461</span>					sl-&gt;vel_diff_ema +=</span><span class="codeline"><span class="ln" aria-hidden="true">462</span>					    (dv - sl-&gt;vel_diff_ema) * SL_VEL_DIFF_ALPHA;</span><span class="codeline"><span class="ln" aria-hidden="true">465</span>				locked = fabsf(sl-&gt;vel_diff_ema) &lt;= sl-&gt;cfg.handover_vel_tol;</span><span class="codeline"><span class="ln" aria-hidden="true">467</span>			}</span><span class="codeline"><span class="ln" aria-hidden="true">471</span>			if (locked) {</span><span class="codeline"><span class="ln" aria-hidden="true">472</span>				if (++sl-&gt;hold_cnt &gt;= sl-&gt;cfg.handover_hold) {</span><span class="codeline"><span class="ln" aria-hidden="true">473</span>					sl-&gt;state = SL_NFO;</span><span class="codeline"><span class="ln" aria-hidden="true">474</span>					sl-&gt;status = SL_OK;</span></code></pre></div>
+<div class="codebox"><header><a href="../foc/core/outer/src/foc.c">foc/core/outer/src/foc.c</a><span>1635–1664 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">1635</span>static void foc_if_handover_current(float *id, float *iq)</span><span class="codeline"><span class="ln" aria-hidden="true">1636</span>{</span><span class="codeline"><span class="ln" aria-hidden="true">1637</span>	uint32_t ticks = g_sl.nfo_ticks;</span><span class="codeline"><span class="ln" aria-hidden="true">1638</span>	uint32_t blend = g_sl.cfg.angle_blend_ticks;</span><span class="codeline"><span class="ln" aria-hidden="true">1639</span>	float limit = Config.current_limit;</span><span class="codeline"><span class="ln" aria-hidden="true">1641</span>	if (ticks &lt;= blend) {</span><span class="codeline"><span class="ln" aria-hidden="true">1642</span>		float hold = CLAMP(sl_if_hold_iq(&amp;g_sl), -limit, limit);</span><span class="codeline"><span class="ln" aria-hidden="true">1643</span>		float phase_delta = g_sl.angle - g_sl.if_angle;</span><span class="codeline"><span class="ln" aria-hidden="true">1646</span>		park_transform(0.0f, hold, phase_delta, id, iq);</span><span class="codeline"><span class="ln" aria-hidden="true">1647</span>		g_sl.id_base = *id;</span><span class="codeline"><span class="ln" aria-hidden="true">1648</span>	} else {</span><span class="codeline"><span class="ln" aria-hidden="true">1649</span>		float target = g_sl.if_direction * g_sl_openloop_iq_set;</span><span class="codeline"><span class="ln" aria-hidden="true">1650</span>		float step = fabsf(Config.current_ramp_rate) * CURRENT_MEASURE_PERIOD;</span><span class="codeline"><span class="ln" aria-hidden="true">1653</span>		*id = sl_id_ref(&amp;g_sl, *iq, target);</span><span class="codeline"><span class="ln" aria-hidden="true">1654</span>		if (ticks &lt; g_sl_openloop_ticks)</span><span class="codeline"><span class="ln" aria-hidden="true">1655</span>			*iq += CLAMP(target - *iq, -step, step);</span><span class="codeline"><span class="ln" aria-hidden="true">1656</span>	}</span><span class="codeline"><span class="ln" aria-hidden="true">1658</span>	FOC.Iq_set = *iq;</span><span class="codeline"><span class="ln" aria-hidden="true">1659</span>	if (ticks &gt;= blend &amp;&amp; ticks &gt;= g_sl_openloop_ticks) {</span><span class="codeline"><span class="ln" aria-hidden="true">1661</span>		Controller.vel_setpoint = foc_sensorless_speed_rps();</span><span class="codeline"><span class="ln" aria-hidden="true">1662</span>		Controller.vel_integrator = *iq;</span><span class="codeline"><span class="ln" aria-hidden="true">1663</span>		Controller.cur_setpoint = *iq;</span><span class="codeline"><span class="ln" aria-hidden="true">1664</span>		g_sl_closed = true;</span></code></pre></div>
+</details>
+</section>
+
+<!-- ==================== 10 ==================== -->
+<section id="lesson-wave">
+<span class="stage-pill">阶段四 · 起转、交接与调机</span>
+<h2>10　新手看波形与故障排查指南</h2>
+<p>第一次上台架调机时，上位机里同时有十几条曲线。千万别一上来就盯着 <code>nfo_valid</code> 或状态码看——<strong>按下面这四步顺序查，能避开 90% 的假象</strong>：</p>
+
+<div class="tablebox"><table>
+<thead><tr><th>排查顺序</th><th>看上位机哪几个量</th><th>怎么读（分清真动还是假象）</th></tr></thead>
+<tbody>
+<tr><td>① 轴真转了吗？</td><td>编码器轴速 vs <code>nfo_phase_vel</code></td><td>台架带编码器时，它是最诚实的裁判。<code>sl_state=4</code> 但编码器轴速为 0，说明只是“进了直启尝试分支”，电机根本没转起来。</td></tr>
+<tr><td>② 电流环正常吗？</td><td><code>Iq_set</code> vs <code>Iq</code></td><td>先确认 <code>Iq</code> 有没有贴着 <code>Iq_set</code> 走。如果 <code>Iq</code> 炸到 12 A 硬限幅，去查第 04 章（死区补偿极性 / <code>Vbus</code> 标定 / 电角度偏置）。</td></tr>
+<tr><td>③ 观测器准不准？</td><td><code>nfo_flux_phase</code>、<code>nfo_phase</code>、<br><code>control_phase</code>、<code>nfo_phase_error</code></td><td><strong>重要真值对比（<code>foc.c:753-765</code>）：</strong> 只有 <code>nfo_phase - encoder.phase</code> 才是真误差！接管后拿 <code>nfo_phase</code> 减 <code>control_phase</code> 恒等于 0，那是自己跟自己比，不能证明观测器准。</td></tr>
+<tr><td>④ 卡在哪个状态？</td><td><code>sl_state</code>、<code>sl_status</code>、<br><code>nfo_flux</code></td><td>状态 <code>0/1/2/3/4</code> 分别是空闲/预定位/I-f升频/等接管/NFO；原因码 <code>3/4/5</code> 分别是超时/未锁相/失锁。同时看 <code>nfo_flux</code> 是否落在 <code>0.5λ~1.8λ</code> 内。</td></tr>
+</tbody></table></div>
+
+<div class="codebox"><header><a href="../foc/core/outer/src/foc.c">foc/core/outer/src/foc.c</a><span>749–772 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">749</span>static void foc_nfo_publish(float phase, float phase_vel)</span><span class="codeline"><span class="ln" aria-hidden="true">750</span>{</span><span class="codeline"><span class="ln" aria-hidden="true">751</span>	float ctrl_error = wrap_pi_fast(nfo_observer.phase - phase);</span>
+<span class="codeline"><span class="ln" aria-hidden="true">757</span>	FOC.nfo_phase = nfo_observer.phase;</span><span class="codeline"><span class="ln" aria-hidden="true">758</span>	FOC.nfo_phase_vel = nfo_observer.phase_vel;</span><span class="codeline"><span class="ln" aria-hidden="true">759</span>	FOC.nfo_flux = nfo_observer.flux_magnitude;</span><span class="codeline"><span class="ln" aria-hidden="true">760</span>	if (++s_flux_phase_div &gt;= 100U) {</span><span class="codeline"><span class="ln" aria-hidden="true">761</span>		s_flux_phase_div = 0U;</span><span class="codeline"><span class="ln" aria-hidden="true">762</span>		FOC.nfo_phase_error = wrap_pi_fast(nfo_observer.phase - encoder.phase);</span><span class="codeline"><span class="ln" aria-hidden="true">764</span>		FOC.nfo_flux_phase = atan2f(nfo_observer.sine, nfo_observer.cosine);</span><span class="codeline"><span class="ln" aria-hidden="true">766</span>	}</span>
+<span class="codeline"><span class="ln" aria-hidden="true">768</span>	FOC.nfo_valid = nfo_has_step &amp;&amp; nfo_observer.valid &amp;&amp;</span><span class="codeline"><span class="ln" aria-hidden="true">769</span>		fabsf(phase_vel) &gt;= M_2PI * NFO_PLL_MIN_ELECTRICAL_HZ &amp;&amp;</span><span class="codeline"><span class="ln" aria-hidden="true">770</span>		fabsf(ctrl_error) &lt;= FOC_NFO_PHASE_MATCH_LIMIT_RAD ? 1.0f : 0.0f;</span></code></pre></div>
+
+<h3>新手调机常见症状速查表</h3>
+<div class="tablebox"><table>
+<thead><tr><th>台架现象</th><th>最可能的原因</th><th>回查哪一章 / 怎么处理</th></tr></thead>
+<tbody>
+<tr><td>一给启动就过流撞 12 A 硬限幅</td><td>① 死区补偿用了实测电流产生正反馈；② 电流采样零点 <code>midpoint</code> 未校准；③ 三相线序或电流方向反了</td><td>回查 <a href="#lesson-current">03 章</a> 和 <a href="#lesson-duty">04 章 4.3 节</a>，先用有编码器模式确认开环/电流环方向正确再测无感。</td></tr>
+<tr><td>低速（0.5 转/秒）明显“滋滋”啸叫</td><td>死区补偿过渡带太窄，电流微幅过零时补偿电压来回跳变</td><td>回查 <a href="#lesson-duty">04 章 4.3 节</a>，确认 <code>DT_COMP_ITH = 0.8f</code> 是否生效、<code>dead_comp_ns</code> 是否过补偿。</td></tr>
+<tr><td>I/f 已经拽到 80 Hz，但永远切不进 NFO（超时失败）</td><td>① 磁链标定 <code>Config.flux_linkage</code> 偏大/偏小超过范围；② 速度差判据先取了绝对值被噪声卡死；③ 母线分压比设错导致重建电压整体偏移</td><td>回查 <a href="#lesson-voltage">05 章</a> 与 <a href="#lesson-handoff">09 章 9.1 节</a>，检查 <code>sl_vel_diff</code> 是否收敛进 ±31.4 rad/s、<code>nfo_flux</code> 是否靠近标定值。</td></tr>
+<tr><td>I/f 刚切入 NFO 就猛抖一下然后 <code>0x0080</code> 失锁</td><td>① 交接瞬间没有旋转 <code>Id/Iq</code>；② 接管前 15 ms 没冻结前馈速度，PLL 噪声被小电感放大</td><td>回查 <a href="#lesson-handoff">09 章 9.2 节</a>，抓 <code>0x6D</code> 75 ms 20 kHz 录波对比 <code>Iq_set</code> 与 <code>Iq</code>。</td></tr>
+<tr><td>高速时磁链慢慢漂走或角度整体滞后</td><td>① 相电压实测模式下忘记开启或标定 RC 滞后 <code>vsrc_tau</code>；② <code>voltage/current</code> 时序写反差了一拍</td><td>回查 <a href="#lesson-voltage">05 章 5.2–5.3 节</a>，用 <a href="#wave">A09 节</a> 的实机 CSV 对照。</td></tr>
+</tbody></table></div>
+</section>
+
+</article>
+
+<!-- ==================== ADVANCED APPENDIX ==================== -->
+<details id="advanced-guide" class="advanced-guide">
+<summary>展开进阶完整推导、七步手算全表与源码附录（A01–A10）</summary>
+<p>这部分适合在读通上面 00–10 章之后，深入查证公式推导、多轴交叉手算和复杂工况源码（如高速径向带宽调度、运行中零速反转桥接、全部状态机分支和完整 <code>nfo.c / nfo.h</code>）。</p>
+<div class="appendix-links" aria-label="进阶章节">
+  <a href="#map">A01 数据流与变量</a>
+  <a href="#sampling">A02 电流与电压输入</a>
+  <a href="#model">A03 电机方程与径向校正推导</a>
+  <a href="#discrete">A04 初始化、梯形积分与 PLL 推导</a>
+  <a href="#example">A05 一拍七步完整交叉手算</a>
+  <a href="#motion">A06 直启的双窗口转动确认</a>
+  <a href="#state">A07 三条启动路径与时间窗</a>
+  <a href="#handoff">A08 交接、外环与反转桥接</a>
+  <a href="#wave">A09 实机判据与 CSV 波形</a>
+  <a href="#sources">A10 完整源码与论文参考</a>
+</div>
+
+<article>
+<section id="map">
+<h2>A01　观测器在控制链里的精确位置</h2>
+<p>当前回调 <code>foc_adc_callback()</code> 先运行 <code>sl_step()</code> 状态机读取<strong>上一次</strong>电流环发布的 NFO 量来决定本拍控制角，随后调用 <code>foc_current()</code> 准备输入并运行 <code>foc_nfo_observe()</code> 更新观测器。因此控制角始终落后观测更新一拍（50 µs），<code>foc_current()</code> 末尾外推了一个周期的角增量补偿采样到 PWM 生效的延迟。</p>
+<div class="tablebox"><table><thead><tr><th>符号</th><th>单位</th><th>工程里的对应量</th></tr></thead><tbody>
+<tr><td><i>i</i> = (iα, iβ)</td><td>A</td><td><code>current_alpha</code>、<code>current_beta</code>，定子静止坐标中的电流</td></tr>
+<tr><td><i>v</i> = (vα, vβ)</td><td>V</td><td><code>voltage_alpha</code>、<code>voltage_beta</code>，进入观测器的去偏后电压</td></tr>
+<tr><td>R、L、λ</td><td>Ω、H、Wb</td><td><code>Config.phase_resistance</code>、<code>Config.phase_inductance</code>、<code>Config.flux_linkage</code></td></tr>
+<tr><td>x̂ = (x̂α, x̂β)</td><td>Wb</td><td><code>observer-&gt;flux_alpha</code>、<code>flux_beta</code>，定子总磁链估计</td></tr>
+<tr><td>z = x̂ − L·i</td><td>Wb</td><td><code>magnet_flux_alpha</code>、<code>magnet_flux_beta</code>，永磁体磁链估计</td></tr>
+<tr><td>θ̂、ω̂</td><td>rad、rad/s</td><td><code>observer-&gt;phase</code>、<code>phase_vel</code>，供 PLL 和控制使用</td></tr>
+<tr><td>T、T<sub>PLL</sub>、p</td><td>s、s、极对数</td><td><code>period</code> (50 µs)、<code>pll_dt</code> (200 µs)、<code>Config.pole_pairs</code> (14)</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="sampling">
+<h2>A02　电流与电压输入的复数 RC 补偿与去偏详解</h2>
+<div class="note"><p>基础流程见入门 <a href="#lesson-current">03 章</a>、<a href="#lesson-duty">04 章</a> 和 <a href="#lesson-voltage">05 章</a>。这里补充相电压采样 RC 滤波器的复数逆补偿推导与偏置在线学习算例。</p></div>
+<h3>A2.1　为什么 RC 滞后补偿要用另一条轴的电压？</h3>
+<p>把静止两轴写成复数 <code>ma + j·mb</code>（其中 <code>j² = −1</code>）。对电角速度为 <code>ω</code> 的旋转基波，一阶 RC 滤波器的传递函数是 <code>1 / (1 + jωτ)</code>。做逆向补偿就是乘以 <code>(1 + j·wt)</code>（<code>wt = clamp(ωτ, ±1.5)</code>）：</p>
+<pre class="eq">(ma + j·mb) × (1 + j·wt) = ma + j·ma·wt + j·mb + j²·mb·wt
+                         = (ma − wt·mb) + j·(mb + wt·ma)</pre>
+<p>取实部和虚部，正是代码 <code>foc.c:1403–1404</code> 的 <code>ca = ma − wt * mb</code> 与 <code>cb = mb + wt * ma</code>。例如当 <code>phase_vel = 100 rad/s</code>、<code>τ = 0.000952 s</code> 时，<code>wt = 0.0952</code>，对 <code>(0.300, 0.200) V</code> 补偿后得 <code>ca = 0.28096 V</code>、<code>cb = 0.22856 V</code>。</p>
+<h3>A2.2　允许学习偏置时的逐拍迭代</h3>
+<p>当不处于直启等待起转期（<code>!acquiring</code>）时，系数 <code>dc_gain = 2π × 50 µs ≈ 3.14159×10⁻⁴</code>（约 1 Hz 低通）。若旧偏置为 <code>0.010 V</code>，本拍 <code>emf_alpha = 0.177 − 0.020×0.50354 = 0.1669292 V</code>，则偏置更新为 <code>0.010 + 0.000314159 × (0.1669292 − 0.010) ≈ 0.01004930 V</code>，去偏后送入 NFO 的电压为 <code>0.177 − 0.01004930 ≈ 0.16695070 V</code>。</p>
+</section>
+
+<section id="model">
+<h2>A03　电机电压方程与径向校正带宽推导</h2>
+<p>在表贴式 PMSM（<code>Ld = Lq = L</code>）静止模型中：</p>
+<pre class="eq">xα = L·iα + λ·cosθ            xβ = L·iβ + λ·sinθ
+d(xα)/dt = vα − R·iα          d(xβ)/dt = vβ − R·iβ
+zα = x̂α − L·iα ≈ λ·cosθ        zβ = x̂β − L·iβ ≈ λ·sinθ
+r² = zα² + zβ²                eᵣ = λ² − r²
+cα = kᵣ·zα·eᵣ                 cβ = kᵣ·zβ·eᵣ</pre>
+<p>为什么 <code>kᵣ,base = (2π fᵣ,base) / (2λ²)</code>？令 <code>z = r·u</code>（<code>|u|=1</code>）并考察微扰 <code>r = λ + δ</code>：</p>
+<pre class="eq">ṙ = kᵣ(λ+δ)(λ² − (λ+δ)²) = kᵣ(λ+δ)(−2λδ − δ²) ≈ −2kᵣλ²·δ
+令误差衰减率 2kᵣλ² = 2π·fᵣ,base  ⇒  kᵣ,base = (2π fᵣ,base) / (2λ²)</pre>
+<p>工程源码 <code>nfo.c:143–156</code> 还会按转速实时调度带宽：8 Hz 以下保留 <code>1 Hz</code> 以保护低速失效判据；8→24 Hz 线性提升至 <code>8 Hz</code>；反向过零桥接期间提升至 <code>12 Hz</code>。</p>
+<div class="codebox"><header><a href="../foc/core/outer/src/nfo.c">foc/core/outer/src/nfo.c</a><span>143–156 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">143</span>	float radial_boost = (fabsf(observer-&gt;pll_integral) -</span><span class="codeline"><span class="ln" aria-hidden="true">144</span>		NFO_TWO_PI * NFO_RADIAL_BOOST_START_HZ) /</span><span class="codeline"><span class="ln" aria-hidden="true">145</span>		(NFO_TWO_PI * (NFO_RADIAL_BOOST_FULL_HZ - NFO_RADIAL_BOOST_START_HZ));</span><span class="codeline"><span class="ln" aria-hidden="true">146</span>	float radial_gain;</span><span class="codeline"><span class="ln" aria-hidden="true">147</span>	if (observer-&gt;reversal_active) {</span><span class="codeline"><span class="ln" aria-hidden="true">148</span>		radial_gain = observer-&gt;radial_gain *</span><span class="codeline"><span class="ln" aria-hidden="true">149</span>			(NFO_RADIAL_REVERSAL_BANDWIDTH_HZ / NFO_RADIAL_BANDWIDTH_HZ);</span><span class="codeline"><span class="ln" aria-hidden="true">151</span>	} else {</span><span class="codeline"><span class="ln" aria-hidden="true">152</span>		radial_gain = observer-&gt;radial_gain * (1.0f +</span><span class="codeline"><span class="ln" aria-hidden="true">153</span>			(NFO_RADIAL_RUN_BANDWIDTH_HZ / NFO_RADIAL_BANDWIDTH_HZ - 1.0f) *</span><span class="codeline"><span class="ln" aria-hidden="true">155</span>			clamp(radial_boost, 0.0f, 1.0f));</span><span class="codeline"><span class="ln" aria-hidden="true">156</span>	}</span></code></pre></div>
+</section>
+
+<section id="discrete">
+<h2>A04　初始化、梯形积分与 PLL 二阶系统系数推导</h2>
+<p>当初始化门禁（<code>foc.c:1282–1329</code>）检查使能、标定参数和限速均有限且大于 0 后，<code>nfo_init()</code> 把 <code>lock_speed</code> 与 <code>pll_integral</code> 同时初始化为种子速度 <code>seed_phase_vel</code>，避免 PLL 从零重新爬坡导致几百毫秒相位滞后。</p>
+<p>PLL 连续原型中，<code>e ≈ θ_flux − θ̂</code>，<code>İ_ω = Ki·e</code>，<code>θ̂̇ = I_ω + Kp·e</code>。求二阶导得误差方程 <code>ë + Kp·ė + Ki·e = 0</code>，对照标准二阶阻尼系统 <code>s² + 2ζωn·s + ωn²</code>，立得 <code>Kp = 2ζωn</code>、<code>Ki = ωn²</code>（取 <code>ωn = 2π×45</code>、<code>ζ = 0.7071</code>）。一阶低通后向差分离散化则给出 <code>alpha = Tp / (τ + Tp)</code>。</p>
+</section>
+
+<section id="example">
+<h2>A05　一拍七步完整交叉手算（含非零 β 分量）</h2>
+<p>这里提供第二组教学数据（A、B、C 三相和 α、β 轴全非零），方便你在纸上做全链路交叉验算。条件：<code>R=0.020 Ω</code>，<code>L=6 µH</code>，<code>λ=650 µWb</code>，<code>p=14</code>，<code>Vbus=24 V</code>，三通道零点 <code>32768</code>，ADC 原始码 <code>(32832, 32785, 32687)</code>，重建比较值 <code>(0.493, 0.491, 0.516)</code>，冻结直流偏置 <code>(0.010, −0.005) V</code>。</p>
+<h3>A5.1　三相电流换算</h3>
+<div class="tablebox"><table class="steps"><thead><tr><th>步</th><th>变量</th><th>代入本拍数值</th><th>结果</th></tr></thead><tbody>
+<tr><td>1</td><td>FOC_CURRENT_SCALE</td><td class="expr">(3.3 ÷ 65536) ÷ (0.005 × 20)</td><td class="expr">0.0005035400391 A/码</td></tr>
+<tr><td>2</td><td>Ia / Ib / Ic</td><td class="expr">+64 / +17 / −81 码 × scale</td><td class="expr">+0.0322266 / +0.0085602 / −0.0407867 A</td></tr>
+<tr><td>3</td><td>iα / iβ</td><td class="expr">Ia / (Ib − Ic) × (1/√3)</td><td class="expr">0.0322265625 A / 0.02849045976 A</td></tr>
+</tbody></table></div>
+
+<h3>A5.2　PWM 重建电压与去偏置</h3>
+<div class="tablebox"><table class="steps"><thead><tr><th>步</th><th>变量</th><th>代入本拍数值</th><th>结果</th></tr></thead><tbody>
+<tr><td>1</td><td>vα,src / vβ,src</td><td class="expr">−24×(2×0.493−0.491−0.516)/3<br>−24×(0.491−0.516)/√3</td><td class="expr">0.168 V / 0.3464101615 V</td></tr>
+<tr><td>2</td><td>vα / vβ</td><td class="expr">0.168−0.010 / 0.3464101615−(−0.005)</td><td class="expr">0.158 V / 0.3514101615 V</td></tr>
+</tbody></table></div>
+
+<h3>A5.3　正式 nfo_step（旧状态 ψ=(570, 350) µWb，旧导数=(0.12, 0.31) V，旧 ω_int=2π×16）</h3>
+<div class="tablebox"><table class="steps"><thead><tr><th>步</th><th>变量</th><th>代入本拍数值</th><th>结果</th></tr></thead><tbody>
+<tr><td>1</td><td>z*α / z*β</td><td class="expr">(570 − 0.19336) / (350 − 0.17094) µWb</td><td class="expr">569.8066 µWb / 349.8291 µWb</td></tr>
+<tr><td>2</td><td>radial_error</td><td class="expr">4.225e−7 − 4.4706e−7 Wb²</td><td class="expr">−2.455998e−8 Wb²</td></tr>
+<tr><td>3</td><td>调度 kᵣ（16 Hz 对应 4.5×）</td><td class="expr">7435722.257 × 4.5</td><td class="expr">33460750.16 V/Wb³</td></tr>
+<tr><td>4</td><td>新导数 dα / dβ</td><td class="expr">(0.157355−0.000468) / (0.350840−0.000287)</td><td class="expr">0.1568872 V / 0.3505529 V</td></tr>
+<tr><td>5</td><td>新总磁链 ψα / ψβ</td><td class="expr">梯形积分加旧状态</td><td class="expr">576.9222 µWb / 366.5138 µWb</td></tr>
+<tr><td>6</td><td>新永磁磁链 zα / zβ &amp; r</td><td class="expr">扣 L·i 后求 √(zα²+zβ²)</td><td class="expr">(576.7288, 366.3429) µWb, r=683.245 µWb</td></tr>
+<tr><td>7</td><td>(cos, sin) 与磁链角</td><td class="expr">z / 650 µWb</td><td class="expr">cos=0.887275, sin=0.563604 (0.5659 rad)</td></tr>
+</tbody></table></div>
+
+<h3>A5.4　PLL 更新（旧 θ̂=0.5 rad，旧 ω̂=101 rad/s，第 4 拍）</h3>
+<div class="tablebox"><table class="steps"><thead><tr><th>步</th><th>变量</th><th>代入本拍数值</th><th>结果</th></tr></thead><tbody>
+<tr><td>1</td><td>PLL error</td><td class="expr">0.563604·cos(0.5) − 0.887275·sin(0.5)</td><td class="expr">0.06922707</td></tr>
+<tr><td>2</td><td>pll_integral / speed</td><td class="expr">100.531 + 1.1069 + 27.6811</td><td class="expr">101.6378 / 129.3189 rad/s</td></tr>
+<tr><td>3</td><td>phase_vel / lock_speed</td><td class="expr">快滤波 0.2008 / 慢滤波 0.0050</td><td class="expr">106.6878 / 100.0334 rad/s</td></tr>
+<tr><td>4</td><td>新电角度 phase</td><td class="expr">0.5 + 106.6878 × 50 µs</td><td class="expr">0.505334 rad（valid = true）</td></tr>
+</tbody></table></div>
+<p class="muted">也可以点击第 06 章互动计算器右上角的「加载 A05 交叉算例」按钮自动核对以上每一步。</p>
+</section>
+
+<section id="motion">
+<h2>A06　直启的转动确认：两拍增量与双窗差分</h2>
+<p><code>nfo_motion_step()</code> 依据 Lee 2010 论文式 (5)–(6)：<code>Δz = ∫(v − R·i)dt − L·Δi</code>，对电阻电流取两端平均 <code>i_avg = i[n] − 0.5·Δi</code>，对去偏前电压按 75 拍（3.75 ms）累加。模型侧则把归一化方向乘以 <code>λ²/r</code> 还原为模长 <code>λ</code> 的矢量，算同一窗口的模型起止差。外层 <code>foc.c:1941–1955</code> 在连续证据中断间隙（不超过 <code>nfo_lost_hold</code>）还允许短暂以 <code>SL_NFO_TRACKABLE</code> 沿期望方向保持过渡。</p>
+</section>
+
+<section id="state">
+<h2>A07　三条启动路径与时间窗参数</h2>
+<div class="tablebox"><table><thead><tr><th>启动路径</th><th>状态流转</th><th>电角度来源</th></tr></thead><tbody>
+<tr><td>纯 NFO 直启成功（<code>0x30</code>）</td><td>1 预定位 → 4 初次锁相 → 4 站稳</td><td>固定角 0.2618 rad 播种 → PLL（加单拍步长限幅）</td></tr>
+<tr><td>直启超时转自动助启动</td><td>1 → 4(尝试 1.5s 失败) → 2 助启升频 → 3 等接管 → 4</td><td>固定角 → PLL 尝试 → 强制角 → PLL</td></tr>
+<tr><td>显式 I/f 启动（<code>0x72</code>）</td><td>1 预定位(0 rad) → 2 升频 → 3 等接管 → 4</td><td>固定 0 rad → 强制旋转角 → PLL</td></tr>
+</tbody></table></div>
+<p>直启预定位（<code>0.80 s</code>）刻意在进度 <code>30%→55%</code> 之间把电流从 q 轴平滑转移到 d 轴，避开单一静止方向的转矩死点（<code>sensorless.c:263–289</code>）。</p>
+</section>
+
+<section id="handoff">
+<h2>A08　交接控制、外环速度 PI 与零速反转桥接</h2>
+<p>接管后，角度平滑由 <code>sl_track_nfo_phase()</code>（<code>sensorless.c:367–380</code>）完成“预测 + 限幅校正”；速度环与电流前馈由斜率限幅后的 <code>g_nfo_speed_filt</code> 提供（接管前 15 ms 冻结，实测去掉冻结会因 <code>2.64 µH</code> 低电感在 100 µs 内冲出 11 A 尖峰）。</p>
+<p>在速度模式运行中反向时（<code>foc.c:584–729</code>），零速附近反电势过弱会导致 NFO 失锁。<code>foc_nfo_update_reversal_state()</code> 会按优先级自动用“新鲜编码器 / 可用 NFO / 内部斜坡模型角”把电机平稳桥接跨过零速，直到反方向重锁后再把控制权还给 NFO；而电流模式下反号表示制动转矩，不触发速度换向桥接。</p>
+</section>
+
+<section id="wave">
+<h2>A09　实机判据定义与台架对比 CSV</h2>
+<div class="tablebox"><table><thead><tr><th>变量 / 函数</th><th>真实判据口径</th><th>常见误解</th></tr></thead><tbody>
+<tr><td><code>nfo_observer.valid</code></td><td><code>0.5λ ≤ |z| ≤ 1.5λ</code> 且 <code>|phase_vel| ≥ 2π×10</code></td><td>只表示磁链与速度过门槛，不保证直启真的动了。</td></tr>
+<tr><td><code>foc_nfo_lockable()</code></td><td><code>0.5λ ≤ nfo_flux ≤ 1.8λ</code> 且 <code>|nfo_phase_vel| ≥ 10 Hz</code>（换向时改用点积）</td><td>刻意不比对 <code>if_angle</code>，因为 I/f 阶段两角天然差接近 90°。</td></tr>
+<tr><td><code>sl_status = 3 / 4 / 5</code></td><td>3=超限/超时；4=未锁相；5=接管后连续 400 拍（20 ms）失锁</td><td>失锁跳闸后必须由 <code>foc_fault_request(IDLE)</code> 退出 <code>RUN</code>，不能在 ISR 直接调 FreeRTOS 临界区。</td></tr>
+</tbody></table></div>
+<p>仓库实测 CSV 对照：<a href="../output/nfo_baseline_current_direct_20261130_084533.csv">原始失败 (+2.803 A 卡死)</a> · <a href="../output/nfo_scope_live_20261130_085837.csv">正向直启成功 (5.159 s)</a> · <a href="../output/nfo_final_current_direct_20261130_085851.csv">反向自动助启动接管 (5.106 s)</a>。</p>
+</section>
+
+<section id="sources">
+<h2>A10　源码与论文参考</h2>
+<ul>
+  <li>本地理论与 VESC 对照：<a href="../docs/VESC_非线性磁链观测器_代码精读.html">VESC 非线性磁链观测器代码精读</a></li>
+  <li>原论文：Lee, Hong, Nam, Ortega, Praly, Astolfi, <em>IEEE TPEL 2010</em> (<a href="https://doi.org/10.1109/TPEL.2009.2025276">DOI: 10.1109/TPEL.2009.2025276</a>)</li>
+</ul>
+<details><summary>展开当前工程完整 nfo.h（1–95 行）</summary>
+<div class="codebox"><header><a href="../foc/core/outer/inc/nfo.h">foc/core/outer/inc/nfo.h</a><span>1–95 行</span></header><pre><code><span class="codeline"><span class="ln" aria-hidden="true">1</span>#ifndef __NFO_H__</span><span class="codeline"><span class="ln" aria-hidden="true">2</span>#define __NFO_H__</span><span class="codeline"><span class="ln" aria-hidden="true">3</span></span><span class="codeline"><span class="ln" aria-hidden="true">4</span>#include &lt;stdbool.h&gt;</span><span class="codeline"><span class="ln" aria-hidden="true">5</span>#include &lt;stdint.h&gt;</span><span class="codeline"><span class="ln" aria-hidden="true">6</span></span><span class="codeline"><span class="ln" aria-hidden="true">7</span>#define NFO_PLL_DIVIDER 4U</span><span class="codeline"><span class="ln" aria-hidden="true">8</span>#define NFO_PLL_SPEED_FILTER_HZ 200.0f</span><span class="codeline"><span class="ln" aria-hidden="true">9</span>#define NFO_LOCK_SPEED_FILTER_HZ 4.0f</span><span class="codeline"><span class="ln" aria-hidden="true">10</span>#define NFO_PLL_MIN_ELECTRICAL_HZ 10.0f</span><span class="codeline"><span class="ln" aria-hidden="true">20</span>#define NFO_PLL_NATURAL_HZ 45.0f</span><span class="codeline"><span class="ln" aria-hidden="true">23</span>#define NFO_RADIAL_BANDWIDTH_HZ 1.0f</span><span class="codeline"><span class="ln" aria-hidden="true">25</span>typedef struct {</span><span class="codeline"><span class="ln" aria-hidden="true">26</span>	float resistance, inductance, flux_linkage, flux_squared, flux_inverse;</span><span class="codeline"><span class="ln" aria-hidden="true">31</span>	float radial_gain, integrator_gain, period, speed_limit;</span><span class="codeline"><span class="ln" aria-hidden="true">35</span>	float pll_dt, pll_kp, pll_ki, pll_speed_filter_gain, pll_lock_speed_gain;</span><span class="codeline"><span class="ln" aria-hidden="true">40</span>	float flux_alpha, flux_beta, derivative_alpha, derivative_beta;</span><span class="codeline"><span class="ln" aria-hidden="true">44</span>	float phase, phase_vel, lock_speed, pll_integral;</span><span class="codeline"><span class="ln" aria-hidden="true">48</span>	float flux_magnitude, cosine, sine;</span><span class="codeline"><span class="ln" aria-hidden="true">51</span>	uint8_t pll_divider;</span><span class="codeline"><span class="ln" aria-hidden="true">52</span>	bool initialized, valid, reversal_active;</span><span class="codeline"><span class="ln" aria-hidden="true">55</span>} nfo_t;</span><span class="codeline"><span class="ln" aria-hidden="true">...</span></span><span class="codeline"><span class="ln" aria-hidden="true">75</span>bool nfo_init(...);</span><span class="codeline"><span class="ln" aria-hidden="true">82</span>bool nfo_step(nfo_t *observer, float voltage_alpha, float voltage_beta, float current_alpha, float current_beta);</span><span class="codeline"><span class="ln" aria-hidden="true">90</span>void nfo_motion_step(...);</span><span class="codeline"><span class="ln" aria-hidden="true">95</span>#endif</span></code></pre></div>
+</details>
+<p class="muted">完整源文件请直接点击代码块左上角链接打开 <a href="../foc/core/outer/src/nfo.c">nfo.c</a>、<a href="../foc/core/outer/src/foc.c">foc.c</a> 和 <a href="../foc/core/outer/src/sensorless.c">sensorless.c</a>。</p>
+</section>
+</article>
+</details>
+</main>
+</div>
+
+<script>
+// 1. 自动展开进阶折叠区里的锚点跳转
+function revealLinkedChapter() {
+  const hash = location.hash.slice(1);
+  if (!hash) return;
+  const target = document.getElementById(hash);
+  const appendix = document.getElementById('advanced-guide');
+  if (target && target !== appendix && appendix && appendix.contains(target) && !appendix.open) {
+    appendix.open = true;
+    requestAnimationFrame(() => target.scrollIntoView());
+  }
+}
+addEventListener('hashchange', revealLinkedChapter);
+revealLinkedChapter();
+
+// 2. 第02章 坐标变换互动演示 (abc -> αβ -> dq)
+(function () {
+  const elTheta = document.getElementById('cw-theta');
+  const elIq = document.getElementById('cw-iq');
+  const elId = document.getElementById('cw-id');
+  const elBtn = document.getElementById('cw-play');
+  const cVec = document.getElementById('cw-vec');
+  const cWave = document.getElementById('cw-wave');
+  if (!elTheta || !cVec || !cWave) return;
+
+  const ctxV = cVec.getContext('2d');
+  const ctxW = cWave.getContext('2d');
+  let playing = false;
+  let rafId = null;
+
+  function arrow(ctx, x1, y1, x2, y2, color, lw) {
+    const dx = x2 - x1, dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = lw || 2.2;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    if (len > 8) {
+      const ang = Math.atan2(dy, dx);
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - 9 * Math.cos(ang - 0.35), y2 - 9 * Math.sin(ang - 0.35));
+      ctx.lineTo(x2 - 9 * Math.cos(ang + 0.35), y2 - 9 * Math.sin(ang + 0.35));
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function render() {
+    const deg = parseFloat(elTheta.value);
+    const th = deg * Math.PI / 180;
+    const id = parseFloat(elId.value);
+    const iq = parseFloat(elIq.value);
+
+    document.getElementById('cw-theta-val').textContent = deg.toFixed(0) + '°';
+    document.getElementById('cw-id-val').textContent = id.toFixed(1) + ' A';
+    document.getElementById('cw-iq-val').textContent = iq.toFixed(1) + ' A';
+
+    const c = Math.cos(th), s = Math.sin(th);
+    const ia = id * c - iq * s;   // inverse park -> i_alpha
+    const ib = id * s + iq * c;   // inverse park -> i_beta
+    const phaseA = ia;
+    const phaseB = -0.5 * ia + (Math.sqrt(3) / 2) * ib;
+    const phaseC = -0.5 * ia - (Math.sqrt(3) / 2) * ib;
+
+    document.getElementById('cw-abc').textContent =
+      `Ia=${phaseA >= 0 ? '+' : ''}${phaseA.toFixed(2)}  Ib=${phaseB >= 0 ? '+' : ''}${phaseB.toFixed(2)}  Ic=${phaseC >= 0 ? '+' : ''}${phaseC.toFixed(2)} A`;
+    document.getElementById('cw-ab').textContent =
+      `iα=${ia >= 0 ? '+' : ''}${ia.toFixed(2)},  iβ=${ib >= 0 ? '+' : ''}${ib.toFixed(2)} A`;
+    document.getElementById('cw-dq').textContent =
+      `Id=${id >= 0 ? '+' : ''}${id.toFixed(2)},  Iq=${iq >= 0 ? '+' : ''}${iq.toFixed(2)} A`;
+
+    // Left: Vector diagram
+    const W = cVec.width, H = cVec.height;
+    const cx = W / 2, cy = H / 2, R = 82;
+    ctxV.clearRect(0, 0, W, H);
+
+    // Fixed αβ axes
+    ctxV.strokeStyle = '#cbd8df';
+    ctxV.lineWidth = 1.2;
+    ctxV.beginPath();
+    ctxV.moveTo(24, cy); ctxV.lineTo(W - 24, cy);
+    ctxV.moveTo(cx, 18); ctxV.lineTo(cx, H - 18);
+    ctxV.stroke();
+    ctxV.fillStyle = '#455d6d';
+    ctxV.font = '12px sans-serif';
+    ctxV.fillText('α (A相轴)', W - 64, cy - 6);
+    ctxV.fillText('β', cx + 6, 26);
+
+    // Circle
+    const mag = Math.hypot(id, iq);
+    const scale = 25;
+    if (mag > 0.05) {
+      ctxV.beginPath();
+      ctxV.setLineDash([4, 4]);
+      ctxV.strokeStyle = '#9ec4be';
+      ctxV.arc(cx, cy, mag * scale, 0, Math.PI * 2);
+      ctxV.stroke();
+      ctxV.setLineDash([]);
+    }
+
+    // d-axis (rotor N) & q-axis (lead 90 deg)
+    arrow(ctxV, cx, cy, cx + R * c, cy - R * s, '#c96b14', 2.0);
+    ctxV.fillStyle = '#c96b14';
+    ctxV.fillText('d (磁铁N)', cx + (R + 6) * c - 14, cy - (R + 6) * s + 4);
+
+    arrow(ctxV, cx, cy, cx - R * s, cy - R * c, '#6a7f8a', 1.4);
+    ctxV.fillStyle = '#6a7f8a';
+    ctxV.fillText('q (+90°)', cx - (R + 8) * s - 16, cy - (R + 8) * c + 4);
+
+    // Current vector I
+    arrow(ctxV, cx, cy, cx + ia * scale, cy - ib * scale, '#006964', 3.0);
+    if (mag > 0.2) {
+      ctxV.fillStyle = '#006964';
+      ctxV.font = 'bold 12px sans-serif';
+      ctxV.fillText('电流 I', cx + ia * scale + 6, cy - ib * scale);
+    }
+
+    // Right: Waveforms 0..360 deg
+    const WW = cWave.width, WH = cWave.height;
+    ctxW.clearRect(0, 0, WW, WH);
+    const padL = 34, padR = 14, padT = 18, padB = 24;
+    const gw = WW - padL - padR, gh = WH - padT - padB;
+    const midY = padT + gh / 2;
+    const yScale = gh / 8.2; // +-4A
+
+    ctxW.strokeStyle = '#d3e0e6';
+    ctxW.lineWidth = 1;
+    ctxW.beginPath();
+    ctxW.moveTo(padL, midY); ctxW.lineTo(WW - padR, midY);
+    ctxW.moveTo(padL, padT); ctxW.lineTo(padL, WH - padB);
+    ctxW.stroke();
+
+    function drawSine(fn, color, lw, dash) {
+      ctxW.save();
+      ctxW.strokeStyle = color;
+      ctxW.lineWidth = lw;
+      if (dash) ctxW.setLineDash(dash);
+      ctxW.beginPath();
+      for (let d = 0; d <= 360; d += 4) {
+        const x = padL + (d / 360) * gw;
+        const y = midY - fn(d * Math.PI / 180) * yScale;
+        if (d === 0) ctxW.moveTo(x, y); else ctxW.lineTo(x, y);
+      }
+      ctxW.stroke();
+      ctxW.restore();
+    }
+
+    drawSine(a => id * Math.cos(a) - iq * Math.sin(a), '#86a9b8', 1.4);
+    drawSine(a => {
+      const aa = id * Math.cos(a) - iq * Math.sin(a), bb = id * Math.sin(a) + iq * Math.cos(a);
+      return -0.5 * aa + (Math.sqrt(3) / 2) * bb;
+    }, '#adc4ce', 1.2);
+    drawSine(a => {
+      const aa = id * Math.cos(a) - iq * Math.sin(a), bb = id * Math.sin(a) + iq * Math.cos(a);
+      return -0.5 * aa - (Math.sqrt(3) / 2) * bb;
+    }, '#c6d6de', 1.2);
+
+    // Flat Id & Iq lines
+    drawSine(() => iq, '#006964', 2.6);
+    drawSine(() => id, '#c96b14', 2.0, [5, 4]);
+
+    // Cursor at current theta
+    const curX = padL + (deg / 360) * gw;
+    ctxW.strokeStyle = '#132d3c';
+    ctxW.lineWidth = 1.4;
+    ctxW.beginPath();
+    ctxW.moveTo(curX, padT); ctxW.lineTo(curX, WH - padB);
+    ctxW.stroke();
+
+    // Legend
+    ctxW.font = '11.5px sans-serif';
+    ctxW.fillStyle = '#006964'; ctxW.fillText('— Iq (常数)', padL + 8, padT + 12);
+    ctxW.fillStyle = '#c96b14'; ctxW.fillText('-- Id (常数)', padL + 88, padT + 12);
+    ctxW.fillStyle = '#5e8192'; ctxW.fillText('— Ia/Ib/Ic (正弦交流)', padL + 168, padT + 12);
+    ctxW.fillStyle = '#455d6d'; ctxW.fillText('0°', padL, WH - 6);
+    ctxW.fillText('180°', padL + gw / 2 - 12, WH - 6);
+    ctxW.fillText('360°', WW - padR - 26, WH - 6);
+  }
+
+  function step() {
+    if (!playing) return;
+    let v = (parseFloat(elTheta.value) + 2) % 361;
+    elTheta.value = v;
+    render();
+    rafId = requestAnimationFrame(step);
+  }
+
+  elBtn.addEventListener('click', () => {
+    playing = !playing;
+    elBtn.textContent = playing ? '⏸ 暂停' : '▶ 自动旋转';
+    if (playing) step(); else cancelAnimationFrame(rafId);
+  });
+  [elTheta, elIq, elId].forEach(el => el.addEventListener('input', render));
+  render();
+})();
+
+// 3. 第06章 NFO 单拍互动计算器
+(function () {
+  const ids = ['nc-va','nc-vb','nc-ia','nc-ib','nc-fa','nc-fb','nc-da','nc-db'];
+  const inputs = {};
+  ids.forEach(id => { inputs[id] = document.getElementById(id); });
+  if (!inputs['nc-va']) return;
+
+  const R = 0.020, L = 6e-6, LAM = 650e-6, T = 50e-6;
+  let krScale = 1.0; // 1.0 for 1Hz main example, 4.5 for A05 example
+
+  function calc() {
+    const va = parseFloat(inputs['nc-va'].value) || 0;
+    const vb = parseFloat(inputs['nc-vb'].value) || 0;
+    const ia = parseFloat(inputs['nc-ia'].value) || 0;
+    const ib = parseFloat(inputs['nc-ib'].value) || 0;
+    const fa = (parseFloat(inputs['nc-fa'].value) || 0) * 1e-6;
+    const fb = (parseFloat(inputs['nc-fb'].value) || 0) * 1e-6;
+    const da_old = parseFloat(inputs['nc-da'].value) || 0;
+    const db_old = parseFloat(inputs['nc-db'].value) || 0;
+
+    const lia = L * ia, lib = L * ib;
+    const za_old = fa - lia, zb_old = fb - lib;
+    const r_err = LAM * LAM - (za_old * za_old + zb_old * zb_old);
+    const kr = ((2 * Math.PI * 1.0) / (2 * LAM * LAM)) * krScale;
+    const da_new = va - R * ia + kr * za_old * r_err;
+    const db_new = vb - R * ib + kr * zb_old * r_err;
+    const fa_new = fa + 0.5 * T * (da_new + da_old);
+    const fb_new = fb + 0.5 * T * (db_new + db_old);
+    const za_new = fa_new - lia, zb_new = fb_new - lib;
+    const mag = Math.hypot(za_new, zb_new);
+    const cos = za_new / LAM, sin = zb_new / LAM;
+    const ang = Math.atan2(sin, cos);
+
+    document.getElementById('nc-li').textContent = `${(lia*1e6).toFixed(3)}, ${(lib*1e6).toFixed(3)}`;
+    document.getElementById('nc-zold').textContent = `${(za_old*1e6).toFixed(3)}, ${(zb_old*1e6).toFixed(3)}`;
+    document.getElementById('nc-err').textContent = `${(r_err*1e12).toFixed(1)} (×${krScale.toFixed(1)} 带宽)`;
+    document.getElementById('nc-dnew').textContent = `${da_new.toFixed(6)}, ${db_new.toFixed(6)}`;
+    document.getElementById('nc-fnew').textContent = `${(fa_new*1e6).toFixed(4)}, ${(fb_new*1e6).toFixed(4)}`;
+    document.getElementById('nc-znew').textContent = `${(za_new*1e6).toFixed(4)}, ${(zb_new*1e6).toFixed(4)}`;
+    document.getElementById('nc-mag').textContent = `${(mag*1e6).toFixed(4)} (${(mag/LAM*100).toFixed(1)}% λ)`;
+    document.getElementById('nc-cs').textContent = `(${cos.toFixed(4)}, ${sin.toFixed(4)}) / ${ang.toFixed(4)} rad`;
+  }
+
+  document.getElementById('nc-load-main').addEventListener('click', () => {
+    krScale = 1.0;
+    Object.assign(inputs['nc-va'], {value: '0.167'});
+    Object.assign(inputs['nc-vb'], {value: '0.050'});
+    Object.assign(inputs['nc-ia'], {value: '0.50354'});
+    Object.assign(inputs['nc-ib'], {value: '0'});
+    Object.assign(inputs['nc-fa'], {value: '603.02124'});
+    Object.assign(inputs['nc-fb'], {value: '0'});
+    Object.assign(inputs['nc-da'], {value: '0.200'});
+    Object.assign(inputs['nc-db'], {value: '0.050'});
+    calc();
+  });
+
+  document.getElementById('nc-load-a05').addEventListener('click', () => {
+    krScale = 4.5; // 16 Hz -> radial_boost=0.5 -> 4.5x
+    Object.assign(inputs['nc-va'], {value: '0.158'});
+    Object.assign(inputs['nc-vb'], {value: '0.35141016'});
+    Object.assign(inputs['nc-ia'], {value: '0.03222656'});
+    Object.assign(inputs['nc-ib'], {value: '0.02849046'});
+    Object.assign(inputs['nc-fa'], {value: '570'});
+    Object.assign(inputs['nc-fb'], {value: '350'});
+    Object.assign(inputs['nc-da'], {value: '0.120'});
+    Object.assign(inputs['nc-db'], {value: '0.310'});
+    calc();
+  });
+
+  ids.forEach(id => inputs[id].addEventListener('input', calc));
+  calc();
+})();
+</script>
+</body>
+</html>
