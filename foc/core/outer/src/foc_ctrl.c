@@ -24,8 +24,6 @@ tController Controller;
 #define NFO_VEL_KP_SCALE (1.0f / 3.0f)
 #define NFO_VEL_KI_SCALE 0.30f
 #define NFO_REGEN_VOLTAGE_MARGIN_V 1.0f
-/* 接管后较慢地增加电流，给估速和限速留出响应时间。 */
-#define NFO_IF_CURRENT_RAMP_LIMIT_A_S 10.0f
 
 static bool friction_boost;
 static bool friction_ff_en = true;
@@ -422,14 +420,9 @@ void CONTROLLER_loop(void)
 		float rate = fabsf(Config.current_ramp_rate);
 		float max_step;
 
-		if (foc_sensorless_nfo_after_if()) {
-			/* 反向给定先到零，避免单拍跨零绕过加流限速。 */
-			if (target * current < 0.0f)
-				target = 0.0f;
-			if (fabsf(target) > fabsf(current))
-				rate = fminf(rate,
-					     NFO_IF_CURRENT_RAMP_LIMIT_A_S);
-		}
+		/* 反向给定先到零，避免单拍跨零绕过加流限速。 */
+		if (foc_sensorless_nfo_after_if() && target * current < 0.0f)
+			target = 0.0f;
 		max_step = CTRL_PERIOD * rate;
 		Controller.cur_setpoint += CLAMP(target - current,
 						 -max_step, max_step);
@@ -444,12 +437,6 @@ void CONTROLLER_loop(void)
 		} else {
 			float max_step_size =
 			    ABS(CTRL_PERIOD * Config.velocity_ramp_rate);
-			/* 从 I-f 接管速度转向低速给定时，急减速会把转子
-			 * 制动到观测下限以下。NFO 以较慢的轨迹跟踪新给定。 */
-			if (nfo_active && !nfo_reversal_ramp)
-				max_step_size = MIN(max_step_size,
-					CTRL_PERIOD *
-					SL_VELOCITY_RAMP_LIMIT_RPS_S);
 			/* 换向保持同一斜率穿过零速，观测器提前重锁也不改变轨迹。 */
 			float goal = nfo_reversal_ramp ? velocity_target :
 				Controller.input_velocity;

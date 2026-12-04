@@ -37,6 +37,7 @@ static float g_dead_ns_cur;
 static nfo_t nfo_observer;
 static nfo_motion_t nfo_startup_motion;
 static uint32_t nfo_startup_motion_gap;
+static bool nfo_startup_motion_seen;
 static bool nfo_has_step;
 static float nfo_applied_voltage_alpha;
 static float nfo_applied_voltage_beta;
@@ -44,12 +45,14 @@ static float nfo_pending_voltage_alpha;
 static float nfo_pending_voltage_beta;
 static float nfo_emf_dc_alpha;
 static float nfo_emf_dc_beta;
+static float nfo_eff_resistance;
 
 static void foc_nfo_reset_estimate(void)
 {
 	nfo_reset(&nfo_observer);
 	nfo_motion_reset(&nfo_startup_motion);
 	nfo_startup_motion_gap = 0U;
+	nfo_startup_motion_seen = false;
 	nfo_has_step = false;
 	FOC.nfo_phase = NAN;
 	FOC.nfo_phase_vel = NAN;
@@ -70,6 +73,13 @@ static void foc_nfo_reset(void)
 	nfo_pending_voltage_beta = 0.0f;
 	nfo_emf_dc_alpha = 0.0f;
 	nfo_emf_dc_beta = 0.0f;
+	nfo_eff_resistance = 0.0f;
+}
+
+static float foc_nfo_resistance(void)
+{
+	return (nfo_eff_resistance > 0.0f && isfinite(nfo_eff_resistance)) ?
+		nfo_eff_resistance : Config.phase_resistance;
 }
 
 /*==================== 无感启动与 NFO 闭环 ====================*/
@@ -646,8 +656,7 @@ static float wrap_pi_fast(float x);
 static float foc_nfo_reversal_timeout(float speed, float relock_hz)
 {
 	float relock_rps = relock_hz / (float)Config.pole_pairs;
-	float ramp = fminf(fabsf(Config.velocity_ramp_rate),
-			   SL_VELOCITY_RAMP_LIMIT_RPS_S);
+	float ramp = fabsf(Config.velocity_ramp_rate);
 	float settle = SL_NFO_GRACE_S +
 		       NFO_REVERSAL_RELOCK_TICKS * CURRENT_MEASURE_PERIOD;
 	float travel;
@@ -765,7 +774,7 @@ static void foc_nfo_update_reversal_state(float observed_phase)
 			float pole_pairs = (float)Config.pole_pairs;
 			float target_elec_vel = M_2PI * pole_pairs * bridge_target;
 			float max_elec_step = M_2PI * pole_pairs *
-				SL_VELOCITY_RAMP_LIMIT_RPS_S *
+				fabsf(Config.velocity_ramp_rate) *
 				CURRENT_MEASURE_PERIOD;
 			float speed_step = CLAMP(target_elec_vel -
 				g_nfo_reversal_elec_vel, -max_elec_step,
@@ -1370,7 +1379,7 @@ static void foc_nfo_observe(float v_alpha, float v_beta, float i_alpha,
 	}
 
 	if (!nfo_observer.initialized) {
-		if (!nfo_init(&nfo_observer, Config.phase_resistance,
+		if (!nfo_init(&nfo_observer, foc_nfo_resistance(),
 			      Config.phase_inductance, Config.flux_linkage,
 			      CURRENT_MEASURE_PERIOD,
 			      M_2PI * (float)Config.pole_pairs * Config.velocity_limit,
@@ -1390,6 +1399,7 @@ static void foc_nfo_observe(float v_alpha, float v_beta, float i_alpha,
 		return;
 	}
 
+	nfo_observer.resistance = foc_nfo_resistance();
 	nfo_observer.reversal_active = g_nfo_reversal_active;
 	if (!nfo_step(&nfo_observer, v_alpha, v_beta, i_alpha, i_beta)) {
 		FOC.nfo_phase = NAN;
@@ -1491,15 +1501,39 @@ static void foc_current(float Id_set, float Iq_set, float phase,
 		/* 磁链积分输入是 v−Ri。按该量估算零偏，保留用于抵消电阻压降
 		 * 的电压直流分量。电流有直流分量时，单独滤电压会产生磁链漂移。 */
 		const float dc_gain = M_2PI * CURRENT_MEASURE_PERIOD;
-		float emf_alpha = obs_va - Config.phase_resistance * i_alpha;
-		float emf_beta = obs_vb - Config.phase_resistance * i_beta;
-		float interval_va = obs_va;
-		float interval_vb = obs_vb;
+		bool aligning = g_sl.state == SL_ALIGN;
 		bool acquiring = g_sl.state == SL_NFO && g_sl.direct &&
 				 !g_sl.acquired;
 
-		/* 用预定位阶段的偏置补偿起转，避免把起转反电势学成偏置。 */
-		if (!acquiring) {
+		/* 占空比重建下预定位尾段转子已静止，辨识含线阻与死区残差的回路等效电阻。 */
+		if (aligning && g_vsrc_blend <= 0.0f &&
+		    g_sl.cfg.align_time_s > 0.0f &&
+		    g_sl.t_s >= 0.75f * g_sl.cfg.align_time_s) {
+			float i_sq = i_alpha * i_alpha + i_beta * i_beta;
+
+			if (i_sq >= 0.25f && Config.phase_resistance > 0.0f) {
+				float r_inst = (obs_va * i_alpha +
+						obs_vb * i_beta) / i_sq;
+				float r_min = 0.5f * Config.phase_resistance;
+				float r_max = 3.0f * Config.phase_resistance;
+
+				r_inst = CLAMP(r_inst, r_min, r_max);
+				if (!(nfo_eff_resistance > 0.0f))
+					nfo_eff_resistance = r_inst;
+				else
+					nfo_eff_resistance += 0.005f *
+						(r_inst - nfo_eff_resistance);
+			}
+		}
+
+		float r_obs = foc_nfo_resistance();
+		float emf_alpha = obs_va - r_obs * i_alpha;
+		float emf_beta = obs_vb - r_obs * i_beta;
+		float interval_va = obs_va;
+		float interval_vb = obs_vb;
+
+		/* 占空比重建在静态定位时无分压零偏，避免将串联压降误学为固定轴偏置。 */
+		if (!acquiring && (!aligning || g_vsrc_blend > 0.0f)) {
 			nfo_emf_dc_alpha += dc_gain *
 				(emf_alpha - nfo_emf_dc_alpha);
 			nfo_emf_dc_beta += dc_gain *
@@ -2008,29 +2042,47 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 			float lam = Config.flux_linkage;
 
 			g_nfo_target_direction = (target > 0.0f) - (target < 0.0f);
+			bool flux_ok = foc_nfo_flux_usable(FOC.nfo_flux, lam);
+			/* 差分运动已确认时允许磁链短暂超上限，防止冻结控制角引发来回摇摆。 */
+			bool motion_flux_ok = nfo_startup_motion.confirmed &&
+				isfinite(FOC.nfo_flux) && isfinite(lam) &&
+				lam > 0.0f && FOC.nfo_flux >= 0.5f * lam &&
+				FOC.nfo_flux <= 2.5f * lam;
 			bool usable = nfo_has_step && isfinite(nfo_phase) &&
 				isfinite(nfo_elec_vel) &&
-				foc_nfo_flux_usable(FOC.nfo_flux, lam) &&
+				(flux_ok || motion_flux_ok) &&
 				target * nfo_elec_vel > 0.0f;
 			uint32_t max_gap = g_sl.cfg.nfo_lost_hold;
 
-			if (usable && nfo_startup_motion.confirmed) {
+			if (usable && flux_ok && nfo_startup_motion.confirmed) {
 				nfo_startup_motion_gap = 0U;
+				nfo_startup_motion_seen = true;
 				quality = SL_NFO_CONFIRMED;
-			} else if (nfo_startup_motion_gap < max_gap) {
-				nfo_startup_motion_gap++;
+			} else if (!nfo_startup_motion_seen ||
+				   nfo_startup_motion_gap < max_gap) {
+				if (nfo_startup_motion_seen)
+					nfo_startup_motion_gap++;
 				/* 校验中断时，拒绝可能反转转矩的相位变化。 */
 				float advance = g_sl.elec_vel *
 					CURRENT_MEASURE_PERIOD;
 				float error = wrap_pi_fast(
 					nfo_phase - g_sl.angle - advance);
 
-				if (usable && target * g_sl.elec_vel > 0.0f &&
+				if (usable &&
+				    (g_sl.elec_vel == 0.0f ||
+				     target * g_sl.elec_vel > 0.0f) &&
 				    fabsf(error) < 0.5f * M_PI)
 					quality = SL_NFO_TRACKABLE;
 			}
 		} else if (reversal_bridge || foc_nfo_lockable()) {
 			quality = SL_NFO_CONFIRMED;
+		} else if (g_sl.direct && !g_sl.direct_proven &&
+			   nfo_has_step && isfinite(nfo_phase) &&
+			   isfinite(nfo_elec_vel) &&
+			   foc_nfo_flux_usable(FOC.nfo_flux,
+					       Config.flux_linkage) &&
+			   g_nfo_target_direction * nfo_elec_vel > 0.0f) {
+			quality = SL_NFO_TRACKABLE;
 		}
 		sl_step(&g_sl, CURRENT_MEASURE_PERIOD, quality,
 			sl_nfo_phase, sl_nfo_vel);

@@ -350,6 +350,16 @@ void USB_parse_frame(const UsbFrame *frame)
 		(void)foc_set_velocity_limit(value);
 		break;
 
+	case USB_CMD_SET_VEL_RAMP:
+		if (value > 0.0f)
+			Config.velocity_ramp_rate = clampf(value, 0.1f, 1.0e6f);
+		break;
+
+	case USB_CMD_SET_CUR_RAMP:
+		if (value > 0.0f)
+			Config.current_ramp_rate = clampf(value, 0.1f, 1.0e6f);
+		break;
+
 	default:
 		break;
 	}

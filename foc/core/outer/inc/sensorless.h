@@ -16,7 +16,6 @@
  * 电流环。纯函数式, 可在宿主机上完整测试。 */
 
 #define SL_TWO_PI 6.283185307179586f
-#define SL_VELOCITY_RAMP_LIMIT_RPS_S 5.0f
 #define SL_NFO_GRACE_S 0.20f
 #define SL_DIRECT_START_TIMEOUT_S 1.50f
 #define SL_IF_HANDOVER_DEFAULT_HZ 80.0f

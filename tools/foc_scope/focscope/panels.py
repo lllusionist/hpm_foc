@@ -593,6 +593,10 @@ class LeftPanel(QWidget):
              "速度环比例增益（5210 典型 0.66；4310 默认 0.17 在 I-f 接管 NFO 时偏弱会掉速失锁）"),
             ("manual_vel_ki", "速度Ki", 20.8, 0.001, 200.0, 0.5, 2,
              "速度环积分增益（5210 典型 20.8；4310 默认 5.3 在 I-f 接管瞬间来不及补足转矩）"),
+            ("manual_vel_ramp", "转速斜坡rps/s", _FW.get_float("velocity_ramp_rate", 50.0) or 50.0, 0.1, 100000.0, 10.0, 1,
+             "目标转速加减速斜坡速率 (rps/s)，下发至驱动器 5kHz 平滑执行"),
+            ("manual_cur_ramp", "电流斜坡 A/s", _FW.get_float("current_ramp_rate", 200.0) or 200.0, 0.1, 100000.0, 10.0, 1,
+             "目标电流与无感起转电流斜坡速率 (A/s)，下发至驱动器 5kHz 平滑执行"),
         ]
         for key, label, default, lo, hi, step, dec, tip in motor_params:
             s = Stepper(label, default, lo, hi, step, dec)
@@ -615,6 +619,8 @@ class LeftPanel(QWidget):
             ("curbw", "电流带宽Hz", _FW.get_float("current_ctrl_bw", 300.0), 0.0, 5000.0, 0.001, 3),
             ("velkp", "速度环Kp", _FW.get_float("vel_p_gain", 0.10), 0.0, 100.0, 0.001, 3),
             ("velki", "速度环Ki", _FW.get_float("vel_i_gain", 0.01), 0.0, 100.0, 0.001, 3),
+            ("vel_ramp", "转速斜坡rps/s", _FW.get_float("velocity_ramp_rate", 50.0) or 50.0, 0.1, 100000.0, 10.0, 2),
+            ("cur_ramp", "电流斜坡 A/s", _FW.get_float("current_ramp_rate", 200.0) or 200.0, 0.1, 100000.0, 10.0, 2),
             ("poskp", "位置环Kp", _FW.get_float("pos_p_gain", 30.0), 0.0, 1000.0, 0.001, 3),
         ]
         for key, label, default, lo, hi, step, dec in params:

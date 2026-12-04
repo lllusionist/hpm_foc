@@ -57,7 +57,7 @@ void sl_default_config(sl_cfg_t *cfg)
 	/* 对拖实测在固定降流段先停转，I-f 默认保留电流至锁相。 */
 	cfg->handover_taper_hz = 0.0f;
 	cfg->if_start_hz = 2.0f;
-	cfg->if_ramp_hz_per_s = 8.0f;
+	cfg->if_ramp_hz_per_s = 80.0f;
 	cfg->handover_hz = SL_IF_HANDOVER_DEFAULT_HZ;
 	/* 转速一致性容差 2π*5 Hz: NFO 电角速度与 I-f 强制角速度之差.
 	 * 实测接管时 NFO 479 vs I-f 503 rad/s (差 24), 24 < 31.4 通过. */
@@ -345,6 +345,8 @@ bool sl_start_assist(sl_t *sl, float iq, float target, float ramp_a_per_s)
 	    !isfinite(ramp_a_per_s) || ramp_a_per_s <= 0.0f)
 		return false;
 
+	float seed_hz = (isfinite(sl->elec_vel) && sl->elec_vel * target > 0.0f) ?
+		fabsf(sl->elec_vel) / SL_TWO_PI : 0.0f;
 	sl->direct = false;
 	sl->acquired = false;
 	sl->if_direction = copysignf(1.0f, target);
@@ -354,6 +356,12 @@ bool sl_start_assist(sl_t *sl, float iq, float target, float ramp_a_per_s)
 	sl->ticks = 0U;
 	sl->status = SL_OK;
 	sl_enter_if(sl);
+	if (seed_hz > sl->if_hz) {
+		float max_hz = 0.9f * sl->cfg.handover_hz;
+
+		sl->if_hz = (seed_hz < max_hz) ? seed_hz : max_hz;
+		sl->elec_vel = SL_TWO_PI * sl->if_hz * sl->if_direction;
+	}
 	return true;
 }
 
@@ -589,12 +597,20 @@ void sl_step(sl_t *sl, float dt, sl_nfo_quality_t quality, float nfo_phase,
 		if ((sl->acquired ||
 		     (!sl->direct && (float)sl->nfo_ticks * dt > SL_NFO_GRACE_S)) &&
 		    !nfo_valid) {
-			sl->angle = wrap_2pi(sl->angle + sl->elec_vel * dt);
-			if (++sl->lost_cnt >= sl->cfg.nfo_lost_hold) {
-				sl->state = SL_ABORTED;
-				sl->status = SL_ERR_NFO_LOST;
+			/* 启动稳态窗口允许短暂低速回落继续跟踪相位，避免盲目外推甩飞。 */
+			if (sl->direct && !sl->direct_proven &&
+			    quality == SL_NFO_TRACKABLE &&
+			    isfinite(nfo_phase) && isfinite(nfo_elec_vel)) {
+				/* Keep tracking observed phase during grace dip. */
+			} else {
+				sl->angle = wrap_2pi(sl->angle +
+						     sl->elec_vel * dt);
+				if (++sl->lost_cnt >= sl->cfg.nfo_lost_hold) {
+					sl->state = SL_ABORTED;
+					sl->status = SL_ERR_NFO_LOST;
+				}
+				break;
 			}
-			break;
 		}
 		sl->lost_cnt = 0U;
 		if (sl->nfo_ticks < UINT32_MAX)

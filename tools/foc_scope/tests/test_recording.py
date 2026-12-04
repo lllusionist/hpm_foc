@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication
 
 from focscope import main_window
@@ -175,3 +177,61 @@ class TestRecording(unittest.TestCase):
                     self.assertIsNone(window.store.sample_at(22, 1))
                 finally:
                     window.close()
+
+
+class TestPlotZoom(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(
+            ["foc-scope-test", "-platform", "offscreen"]
+        )
+
+    def _wheel(self, plot, x_pos, delta=120):
+        pos = QPointF(x_pos, plot.height() * 0.5)
+        ev = QWheelEvent(
+            pos,
+            pos,
+            QPointF(0, 0).toPoint(),
+            QPointF(0, delta).toPoint(),
+            Qt.NoButton,
+            Qt.NoModifier,
+            Qt.ScrollUpdate,
+            False,
+        )
+        plot.wheelEvent(ev)
+
+    def test_wheel_zoom_live_keeps_following_and_paused_centers_on_midpoint(self):
+        from focscope.buffers import DataStore
+        from focscope.channels import ChannelModel
+        from focscope.plot import PlotWidget
+
+        store = DataStore(fs=1000.0, max_span=10.0, cache_span=10.0)
+        for _ in range(1000):
+            store.append((0.0,) * NCH)
+        plot = PlotWidget(store, ChannelModel())
+        plot.resize(600, 300)
+        plot.t_span = 0.5
+        plot.t_right = store.t_right()
+        plot.follow = True
+
+        x0, _, x1, _ = plot._rect()
+        # Live mode: wheel zoom must NOT pause follow, keeping right edge at latest data.
+        self._wheel(plot, x0 + 5.0, delta=120)
+        self.assertTrue(plot.follow)
+        self.assertFalse(plot.frozen)
+        self.assertLess(plot.t_span, 0.5)
+        self.assertAlmostEqual(plot.t_right, store.t_right(), places=9)
+
+        # Paused mode (set_frozen(True)): wheel zoom centers on X-axis midpoint.
+        plot.t_span = 0.5
+        plot.set_frozen(True)
+        mid_before = plot.t_right - 0.5 * plot.t_span
+        self._wheel(plot, x1 - 5.0, delta=120)
+        self.assertLess(plot.t_span, 0.5)
+        self.assertLess(plot.t_right, store.t_right())
+        self.assertAlmostEqual(plot.t_right - 0.5 * plot.t_span, mid_before, places=9)
+
+        span_after_in = plot.t_span
+        self._wheel(plot, x0 + 5.0, delta=-120)
+        self.assertAlmostEqual(plot.t_span, span_after_in * 1.1, places=9)
+        self.assertAlmostEqual(plot.t_right - 0.5 * plot.t_span, mid_before, places=9)

@@ -83,10 +83,13 @@ static void check_linear_reversal(float direction)
 		FOC.Iq = FOC.Iq_set;
 	}
 
-	/* The next same-direction change uses the normal NFO rate again. */
+	/* Same-direction changes use the host-configured velocity_ramp_rate. */
 	Controller.input_velocity = -4.0f * direction;
 	CONTROLLER_loop();
-	assert(fabsf(Controller.vel_setpoint + 3.001f * direction) < 0.0001f);
+	assert(fabsf(Controller.vel_setpoint + 3.01f * direction) < 0.0001f);
+	Config.velocity_ramp_rate = 5.0f;
+	CONTROLLER_loop();
+	assert(fabsf(Controller.vel_setpoint + 3.011f * direction) < 0.0001f);
 }
 
 static void check_regenerative_braking(float direction)
@@ -173,7 +176,7 @@ static void check_if_nfo_current_ramp(float direction)
 {
 	prepare(direction);
 	if_handover = true;
-	Config.current_ramp_rate = 200.0f;
+	Config.current_ramp_rate = 10.0f;
 	Controller.ctrl_mode = CONTROL_MODE_CURRENT_RAMP;
 	Controller.input_current_buffer = 3.0f * direction;
 	CONTROLLER_sync_callback();
@@ -190,6 +193,7 @@ static void check_if_nfo_current_ramp(float direction)
 	CONTROLLER_loop();
 	assert(fabsf(FOC.Iq_set - 0.33f * direction) < 0.0001f);
 	measured_speed = 3.0f * direction;
+	Config.current_ramp_rate = 200.0f;
 	Controller.input_current_buffer = 2.0f * direction;
 	CONTROLLER_sync_callback();
 	CONTROLLER_loop();
@@ -200,6 +204,7 @@ static void check_if_nfo_current_ramp(float direction)
 	CONTROLLER_sync_callback();
 	CONTROLLER_loop();
 	assert(FOC.Iq_set == 0.0f);
+	Config.current_ramp_rate = 10.0f;
 	CONTROLLER_loop();
 	assert(fabsf(FOC.Iq_set + 0.002f * direction) < 0.0001f);
 	Config.current_ramp_rate = 5.0f;
@@ -267,7 +272,7 @@ static void check_unlocked_nfo_speed_start(float direction)
 	CONTROLLER_loop();
 	assert(fabsf(FOC.Iq_set - start_iq) < 0.01f);
 	assert(Controller.vel_setpoint * direction > 2.0f);
-	assert(Controller.vel_setpoint * direction < 2.01f);
+	assert(fabsf(Controller.vel_setpoint - 2.01f * direction) < 0.0001f);
 
 	/* 起转加速快于速度斜坡时，低于用户目标便不应制动。 */
 	for (unsigned tick = 1U; tick <= 250U; ++tick) {
@@ -286,7 +291,7 @@ static void check_unlocked_nfo_speed_start(float direction)
 	assert(FOC.Iq_set == 0.0f);
 	Controller.input_velocity = 9.0f * direction;
 	CONTROLLER_loop();
-	assert(Controller.vel_setpoint * direction < 8.01f);
+	assert(fabsf(Controller.vel_setpoint - 8.01f * direction) < 0.0001f);
 }
 
 static void check_pending_mode_keeps_start_target(tControlMode mode)

@@ -180,7 +180,7 @@ static void test_if_ramp_frequency_and_angle(void)
 
 	assert(sl_start(&sl));
 	/* 先越过预定位 */
-	for (n = 0; n < 20000U; n++) {
+	for (n = 0; n < 40000U; n++) {
 		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
 		if (sl.state == SL_IF_RAMP)
 			break;
@@ -664,6 +664,57 @@ static void test_direct_partial_lock_keeps_start_deadline(void)
 	assert(sl.state == SL_FAILED && sl.status == SL_ERR_NO_LOCK);
 }
 
+static void test_direct_grace_tracks_trackable_dip_without_aborting(void)
+{
+	for (int direction = -1; direction <= 1; direction += 2) {
+		sl_t sl = make_default();
+		const float fast = direction * 180.0f;
+		const float dip = direction * 35.0f;
+		float phase;
+
+		sl.cfg.align_time_s = DT;
+		assert(sl_start_direct(&sl));
+		sl_step(&sl, DT, SL_NFO_INVALID, 0.0f, 0.0f);
+		phase = sl.angle;
+		for (unsigned i = 0; i < sl.cfg.handover_hold; i++) {
+			phase += fast * DT;
+			sl_step(&sl, DT, SL_NFO_CONFIRMED, phase, fast);
+		}
+		assert(sl.acquired && !sl.direct_proven);
+
+		for (unsigned i = 0; i < sl.cfg.nfo_lost_hold + 100U; i++) {
+			phase += dip * DT;
+			sl_step(&sl, DT, SL_NFO_TRACKABLE, phase, dip);
+			assert(sl.state == SL_NFO);
+			assert(sl.hold_cnt == 0U);
+		}
+		assert(fabsf(remainderf(sl.angle - phase, SL_TWO_PI)) < 0.01f);
+		assert(near(sl.elec_vel, dip));
+
+		for (unsigned i = 0; i < (unsigned)(SL_NFO_GRACE_S / DT) + 1U;
+		     i++) {
+			phase += fast * DT;
+			sl_step(&sl, DT, SL_NFO_CONFIRMED, phase, fast);
+		}
+		assert(sl.direct_proven);
+	}
+}
+
+static void test_assist_seeds_if_hz_from_running_direction(void)
+{
+	sl_t sl = make_default();
+	const float seed_hz = 20.0f;
+
+	assert(sl_start_direct(&sl));
+	sl_step(&sl, sl.cfg.align_time_s, SL_NFO_INVALID, 0.0f, 0.0f);
+	sl.state = SL_ABORTED;
+	sl.status = SL_ERR_NFO_LOST;
+	sl.elec_vel = SL_TWO_PI * seed_hz;
+	assert(sl_start_assist(&sl, 2.5f, 3.0f, 50.0f));
+	assert(sl.state == SL_IF_RAMP);
+	assert(near(sl.if_hz, seed_hz));
+}
+
 /* 显式选择旧降流窗口的调试工具仍可复现对应过程。 */
 static void test_handover_current_tapers(void)
 {
@@ -1056,6 +1107,8 @@ int main(void)
 	test_handover_retains_start_current();
 	test_assist_recovers_startup_only();
 	test_direct_partial_lock_keeps_start_deadline();
+	test_direct_grace_tracks_trackable_dip_without_aborting();
+	test_assist_seeds_if_hz_from_running_direction();
 	test_handover_current_tapers();
 	test_dt_guard();
 	test_idle_outputs_are_safe();

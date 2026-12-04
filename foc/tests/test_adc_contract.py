@@ -146,7 +146,9 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("static volatile bool g_nfo_reversal_active", FOC)
         self.assertIn("float bridge_target = Controller.vel_setpoint;", FOC)
         self.assertIn("M_2PI * pole_pairs * bridge_target", FOC)
-        self.assertIn("SL_VELOCITY_RAMP_LIMIT_RPS_S", FOC)
+        self.assertNotIn("SL_VELOCITY_RAMP_LIMIT_RPS_S", FOC)
+        self.assertNotIn("SL_VELOCITY_RAMP_LIMIT_RPS_S", CTRL)
+        self.assertNotIn("NFO_IF_CURRENT_RAMP_LIMIT_A_S", CTRL)
         self.assertIn(
             "volatile float input_velocity",
             (ROOT / "core/outer/inc/foc_ctrl.h").read_text(encoding="utf-8"),
@@ -155,10 +157,7 @@ class AdcContractTests(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("volatile float vel_setpoint", ctrl_header)
         self.assertIn("g_nfo_reversal_active ? g_nfo_reversal_elec_vel", FOC)
-        self.assertRegex(
-            CTRL, r"if \(nfo_active && !nfo_reversal_ramp\)\s+"
-                  r"max_step_size = MIN\(max_step_size,\s*CTRL_PERIOD \*\s*"
-                  r"SL_VELOCITY_RAMP_LIMIT_RPS_S\);")
+        self.assertIn("ABS(CTRL_PERIOD * Config.velocity_ramp_rate)", CTRL)
         self.assertIn("nfo_reversal ? 1.0f : NFO_VEL_KP_SCALE", CTRL)
 
     def test_nfo_voltage_reconstruction_matches_pwm_output_polarity(self):
@@ -472,7 +471,7 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("g_nfo_reversal_phase = g_sl.angle;", reversal)
         self.assertRegex(
             reversal,
-            r"SL_VELOCITY_RAMP_LIMIT_RPS_S\s*\*\s*CURRENT_MEASURE_PERIOD",
+            r"fabsf\(Config\.velocity_ramp_rate\)\s*\*\s*CURRENT_MEASURE_PERIOD",
         )
         self.assertIn("foc_nfo_update_reversal_state(float observed_phase)",
                       FOC)
@@ -660,7 +659,8 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("foc_sensorless_params_ready()", FOC)
         for cmd in ("USB_CMD_SET_PARAM_MODE", "USB_CMD_SET_POLE_PAIRS",
                     "USB_CMD_SET_PHASE_RESISTANCE", "USB_CMD_SET_PHASE_INDUCTANCE",
-                    "USB_CMD_SET_VELOCITY_LIMIT"):
+                    "USB_CMD_SET_VELOCITY_LIMIT", "USB_CMD_SET_VEL_RAMP",
+                    "USB_CMD_SET_CUR_RAMP"):
             self.assertIn(cmd, USB_H)
             self.assertIn(cmd, USB)
         self.assertIn("PMODE=%ld", VOFA)

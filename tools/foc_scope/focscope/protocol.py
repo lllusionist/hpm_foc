@@ -28,6 +28,7 @@ CMD = {
     "clim": 0x6B, "ibus_oc": 0x70, "phase_oc": 0x71,
     "param_mode": 0x73, "pole_pairs": 0x74, "phase_r": 0x75,
     "phase_l": 0x76, "vel_lim": 0x77, "flux_linkage": 0x69,
+    "vel_ramp": 0x79, "cur_ramp": 0x7A,
     "step": 0x60, "step_base": 0x61,
 }
 

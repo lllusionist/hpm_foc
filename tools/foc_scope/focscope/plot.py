@@ -98,6 +98,8 @@ class PlotWidget(QWidget):
         self.update()
 
     def set_frozen(self, frozen):
+        if frozen and self.follow and not self.frozen:
+            self.t_right = self.store.t_right()
         self.frozen = frozen
         if not frozen:
             self.follow = True
@@ -437,12 +439,12 @@ class PlotWidget(QWidget):
             span = min(max((self.y_max - self.y_min) * factor, 1e-9), 1e9)
             self.y_min = vcur - frac * span
             self.y_max = self.y_min + span
-        elif self.follow:
-            # 跟随状态下只改变显示时长, 波形继续实时滚动 (不暂停)
+        elif self.follow and not self.frozen:
+            # 实时跟随状态下只改变显示时长, 波形继续以右侧最新波形为准滚动 (不暂停)
             self.t_span = min(max(self.t_span * factor, 1e-6), self.max_span)
         else:
-            # 已暂停/平移时, 以光标处时刻为中心缩放
-            self._zoom_time_centered(ev.position().x(), x0, x1, factor)
+            # 暂停或平移查看历史时, 以当前视图 X 轴中点为中心缩放
+            self._zoom_time_centered(0.5 * (x0 + x1), x0, x1, factor)
         self.update()
 
     def _zoom_time_centered(self, mx, x0, x1, factor):

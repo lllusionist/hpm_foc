@@ -608,9 +608,13 @@ class TestNfoMode(unittest.TestCase):
         self.assertIn("风机", w._motor_presets)
         self.assertEqual(w._motor_presets["风机"]["phase_r"], 0.0975)
         self.assertEqual(w._motor_presets["风机"]["phase_l_uh"], 33.0)
+        self.assertEqual(w._motor_presets["风机"]["vel_ramp"], 300.0)
+        self.assertEqual(w._motor_presets["风机"]["cur_ramp"], 200.0)
 
         w.mode_buttons[main_window.NFO_MODE].click()
-        w._apply_device_config(self.CONFIG + ",IBUSOC=12,PHASEOC=14,IFCUR=5,IFHZ=80,IFHOLD=1.5")
+        w._apply_device_config(self.CONFIG + ",IBUSOC=12,PHASEOC=14,IFCUR=5,IFHZ=80,IFHOLD=1.5,VRR=120,CRR=180")
+        self.assertEqual(w.left.steppers["vel_ramp"].value(), 120.0)
+        self.assertEqual(w.left.steppers["cur_ramp"].value(), 180.0)
         self.tx.reset_mock()
         self.assertTrue(w.apply_local_preset("朗宇 5210"))
         ms = w.left.motor_steppers
@@ -618,6 +622,8 @@ class TestNfoMode(unittest.TestCase):
         self.assertAlmostEqual(ms["phase_r"].value(), 0.0192, places=4)
         self.assertEqual(w.sld_target.maximum(), 40000)
         self.assertIn(call(CMD["pole_pairs"], 14.0), self.tx.call_args_list)
+        self.assertIn(call(CMD["vel_ramp"], 50.0), self.tx.call_args_list)
+        self.assertIn(call(CMD["cur_ramp"], 200.0), self.tx.call_args_list)
         self.assertIn(call(CMD["phase_r"], 0.0192), self.tx.call_args_list)
 
         ms["vel_lim"].set_value(55.0)

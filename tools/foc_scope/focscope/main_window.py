@@ -607,6 +607,8 @@ class MainWindow(QWidget):
             "phase_oc": "manual_phase_oc",
             "velkp": "manual_vel_kp",
             "velki": "manual_vel_ki",
+            "vel_ramp": "manual_vel_ramp",
+            "cur_ramp": "manual_cur_ramp",
         }.get(key)
         if manual_key and manual_key in self.left.motor_steppers:
             self.left.motor_steppers[manual_key].set_value(val)
@@ -624,11 +626,15 @@ class MainWindow(QWidget):
         phase_oc = ms["manual_phase_oc"].value()
         vel_kp = ms["manual_vel_kp"].value()
         vel_ki = ms["manual_vel_ki"].value()
+        vel_ramp = ms["manual_vel_ramp"].value()
+        cur_ramp = ms["manual_cur_ramp"].value()
         if not (1 <= round(pp) <= 40) or abs(pp - round(pp)) > 1e-4:
             self.statusbar.flash("极对数须为 1~40 的整数")
             return None
-        if not all(math.isfinite(x) and x > 0.0 for x in (r, l_uh, lam_mwb, vlim, clim, phase_oc, vel_kp, vel_ki)):
-            self.statusbar.flash("电机参数、限流及速度环参数须全部大于 0")
+        if not all(math.isfinite(x) and x > 0.0 for x in (
+            r, l_uh, lam_mwb, vlim, clim, phase_oc, vel_kp, vel_ki, vel_ramp, cur_ramp
+        )):
+            self.statusbar.flash("电机参数、限流、速度环及斜坡参数须全部大于 0")
             return None
         if clim > phase_oc * 0.9 + 1e-4:
             self.statusbar.flash("电流限制须 ≤ 相过流 × 0.9（上限 %.2f A）" % (phase_oc * 0.9))
@@ -643,6 +649,8 @@ class MainWindow(QWidget):
             "phase_oc": float(phase_oc),
             "vel_kp": float(vel_kp),
             "vel_ki": float(vel_ki),
+            "vel_ramp": float(vel_ramp),
+            "cur_ramp": float(cur_ramp),
         }
 
     def _motor_stepper_send(self, key, val):
@@ -670,8 +678,13 @@ class MainWindow(QWidget):
             if self.send(CMD["param_mode"], 1.0) and self.send(CMD[stepper_key], float(val)):
                 self.request_config()
             return
-        if key in ("manual_vel_kp", "manual_vel_ki"):
-            stepper_key = "velkp" if key == "manual_vel_kp" else "velki"
+        if key in ("manual_vel_kp", "manual_vel_ki", "manual_vel_ramp", "manual_cur_ramp"):
+            stepper_key = {
+                "manual_vel_kp": "velkp",
+                "manual_vel_ki": "velki",
+                "manual_vel_ramp": "vel_ramp",
+                "manual_cur_ramp": "cur_ramp",
+            }[key]
             self.left.steppers[stepper_key].set_value(val)
             if self.send(CMD["param_mode"], 1.0) and self.send(CMD[stepper_key], float(val)):
                 self.request_config()
@@ -720,6 +733,8 @@ class MainWindow(QWidget):
             "curbw": float(st["curbw"].value()),
             "vel_kp": float(ms["manual_vel_kp"].value()),
             "vel_ki": float(ms["manual_vel_ki"].value()),
+            "vel_ramp": float(ms["manual_vel_ramp"].value()),
+            "cur_ramp": float(ms["manual_cur_ramp"].value()),
             "pos_kp": float(st["poskp"].value()),
             "uv": float(st["uv"].value()),
             "ov": float(st["ov"].value()),
@@ -774,8 +789,12 @@ class MainWindow(QWidget):
         ms["vel_lim"].set_value(preset["vel_lim"])
         ms["manual_clim"].set_value(preset["clim"])
         ms["manual_phase_oc"].set_value(preset["phase_oc"])
+        vel_ramp = float(preset.get("vel_ramp", st["vel_ramp"].value()))
+        cur_ramp = float(preset.get("cur_ramp", st["cur_ramp"].value()))
         ms["manual_vel_kp"].set_value(preset["vel_kp"])
         ms["manual_vel_ki"].set_value(preset["vel_ki"])
+        ms["manual_vel_ramp"].set_value(vel_ramp)
+        ms["manual_cur_ramp"].set_value(cur_ramp)
 
         st["clim"].set_value(preset["clim"])
         st["phase_oc"].set_value(preset["phase_oc"])
@@ -783,6 +802,8 @@ class MainWindow(QWidget):
         st["curbw"].set_value(preset["curbw"])
         st["velkp"].set_value(preset["vel_kp"])
         st["velki"].set_value(preset["vel_ki"])
+        st["vel_ramp"].set_value(vel_ramp)
+        st["cur_ramp"].set_value(cur_ramp)
         st["poskp"].set_value(preset["pos_kp"])
         st["uv"].set_value(preset["uv"])
         st["ov"].set_value(preset["ov"])
@@ -830,6 +851,8 @@ class MainWindow(QWidget):
         self.left.steppers["clim"].set_value(params["clim"])
         self.left.steppers["velkp"].set_value(params["vel_kp"])
         self.left.steppers["velki"].set_value(params["vel_ki"])
+        self.left.steppers["vel_ramp"].set_value(params["vel_ramp"])
+        self.left.steppers["cur_ramp"].set_value(params["cur_ramp"])
         self._save_cfg_later()
         if not self.io.is_open() or self.io.link_lost:
             self.statusbar.flash("串口未连接；参数已保存至本地界面，连接后再写入驱动器")
@@ -847,6 +870,8 @@ class MainWindow(QWidget):
             (CMD["curbw"], self.left.steppers["curbw"].value()),
             (CMD["velkp"], params["vel_kp"]),
             (CMD["velki"], params["vel_ki"]),
+            (CMD["vel_ramp"], params["vel_ramp"]),
+            (CMD["cur_ramp"], params["cur_ramp"]),
         ]
         if "PHASEOC" in self._device_config:
             seq.append((CMD["phase_oc"], params["phase_oc"]))
@@ -900,6 +925,8 @@ class MainWindow(QWidget):
                 self.left.steppers["clim"].set_value(params["clim"])
                 self.left.steppers["velkp"].set_value(params["vel_kp"])
                 self.left.steppers["velki"].set_value(params["vel_ki"])
+                self.left.steppers["vel_ramp"].set_value(params["vel_ramp"])
+                self.left.steppers["cur_ramp"].set_value(params["cur_ramp"])
                 if "IBUSOC" in self._device_config and self.left.steppers["ibus_oc"].value() < params["clim"]:
                     self.left.steppers["ibus_oc"].set_value(
                         min(16.0, max(params["clim"], params["phase_oc"]))
@@ -1209,6 +1236,7 @@ class MainWindow(QWidget):
             self._cfg_wait_until = 0.0
         mapping = {"CURKP": "curkp", "CURKI": "curki", "CURBW": "curbw",
                    "VELKP": "velkp", "VELKI": "velki", "POSKP": "poskp",
+                   "VRR": "vel_ramp", "CRR": "cur_ramp",
                    "UV": "uv", "OV": "ov"}
         mapping.update((field, key) for key, field in CURRENT_CONFIG_FIELDS.items())
         got = 0
@@ -1251,6 +1279,10 @@ class MainWindow(QWidget):
                 ms["manual_vel_kp"].set_value(kv["VELKP"])
             if kv.get("VELKI", 0) > 0:
                 ms["manual_vel_ki"].set_value(kv["VELKI"])
+            if kv.get("VRR", 0) > 0:
+                ms["manual_vel_ramp"].set_value(kv["VRR"])
+            if kv.get("CRR", 0) > 0:
+                ms["manual_cur_ramp"].set_value(kv["CRR"])
         self._refresh_nfo_controls()
         self._save_cfg_later()
         # 标定得到的电机参数 / 齿槽表状态 (只在状态栏显示)

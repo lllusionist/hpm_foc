@@ -112,6 +112,8 @@
 #define USB_CMD_SET_PHASE_INDUCTANCE 0x76 /* float 相电感 (H) */
 #define USB_CMD_SET_VELOCITY_LIMIT   0x77 /* float 机械限速 (rps) */
 #define USB_CMD_VOFA_FAST           0x78 /* float 0=默认波形, 1=USB 高速波形 */
+#define USB_CMD_SET_VEL_RAMP        0x79 /* float 速度斜坡速率 (rps/s) */
+#define USB_CMD_SET_CUR_RAMP        0x7A /* float 电流斜坡速率 (A/s) */
 
 // 电流阶跃测试: 40kHz 采 Iq 后整包回传 "$STEP,..." + 浮点数据
 #define USB_CMD_STEP_TEST 0x60
