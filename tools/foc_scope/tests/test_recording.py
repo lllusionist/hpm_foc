@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 from focscope import main_window
 from focscope.analysis import load_csv
 from focscope.channels import NCH, fault_texts
+from focscope.protocol import CMD
 from focscope.recorder import Recorder, write_csv
 
 
@@ -50,6 +51,30 @@ class TestRecording(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication(
             ["foc-scope-test", "-platform", "offscreen"]
         )
+
+    def test_live_rate_uses_firmware_confirmation_and_starts_a_new_time_axis(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cfg = folder / "scope_cfg.json"
+        cfg.write_text('{"fs": 300}', encoding="utf-8")
+        self.enterContext(patch.object(main_window, "CFG_PATH", cfg))
+        window = main_window.MainWindow()
+        self.addCleanup(window.close)
+        window.timer.stop()
+        self.enterContext(patch.object(window.io, "is_open", return_value=True))
+        send = self.enterContext(patch.object(window.io, "send", return_value=True))
+
+        window._apply_device_config("$FOCFG,VFS=200,VFAST=2000")
+        self.assertEqual(window.fs, 200)
+        send.assert_called_once_with(CMD["vofa_fast"], 1.0)
+        window.store.append((1.0,) * NCH)
+        window.io.q.put((2.0,) * NCH)
+
+        window._apply_device_config("$FOCFG,VFS=2000,VFAST=2000")
+        self.assertEqual(window.fs, 2000)
+        self.assertEqual(window.store.fs, 2000)
+        self.assertEqual(window.store.total, 0)
+        self.assertEqual(window.io.poll(), [])
+        self.assertEqual(send.call_count, 1)
 
     def test_replay_clock_is_replaced_by_the_live_clock_on_reconnect(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))

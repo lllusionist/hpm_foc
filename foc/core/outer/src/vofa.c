@@ -11,6 +11,12 @@
 uint8_t send_buf[MAX_BUFFER_SIZE];
 
 #define VOFA_RING 64
+#define VOFA_FAST_SAMPLE_DECIM (PWM_FREQ_HZ / VOFA_FAST_SAMPLE_RATE_HZ)
+_Static_assert(PWM_FREQ_HZ % VOFA_FAST_SAMPLE_RATE_HZ == 0U,
+	       "VOFA fast rate must divide the PWM frequency");
+
+volatile uint16_t vofa_sample_decim = VOFA_SAMPLE_DECIM;
+static volatile bool vofa_fast_requested;
 static volatile uint16_t vofa_head = 0;
 static volatile uint16_t vofa_tail = 0;
 static volatile uint16_t vofa_queue_high_water = 0;
@@ -106,7 +112,7 @@ static bool vofa_send_config(void)
 	    "OP=%ld,INV=%ld,PP=%ld,TW=%.5g,PW=%.5g,VRR=%.5g,CRR=%.5g,"
 	    "PFBW=%.5g,CAL=%ld,PMODE=%ld,R=%.5g,L=%.5g,LAM=%.5g,COG=%ld,"
 	    "PROF=%ld,VSRC=%ld,VERR=%.5g,NFOI=1,IFHZ=%.9g,"
-	    "IFCUR=%.9g,IFHOLD=%.9g",
+	    "IFCUR=%.9g,IFHOLD=%.9g,VFS=%lu,VFAST=%lu",
 	    (unsigned)FOC.va_raw, (unsigned)FOC.vb_raw, (unsigned)FOC.vc_raw,
 	    FOC.Va_midpoint, FOC.Vb_midpoint, FOC.Vc_midpoint,
 	    Config.current_limit, Config.protect_i_bus_max,
@@ -124,7 +130,9 @@ static bool vofa_send_config(void)
 	    (long)Config.motor_profile, (long)FOC.vsrc_measured, FOC.vsrc_err,
 	    (double)foc_sensorless_if_handover_hz(),
 	    (double)foc_sensorless_if_current_a(),
-	    (double)foc_sensorless_if_handover_current_a());
+	    (double)foc_sensorless_if_handover_current_a(),
+	    (unsigned long)(PWM_FREQ_HZ / vofa_sample_decim),
+	    (unsigned long)(cdc_acm_is_high_speed() ? VOFA_FAST_SAMPLE_RATE_HZ : 0U));
 	if (n <= 0 || n >= (int)sizeof(line) - 1)
 		return false;
 	if (foc_read_phase_trip(&trip)) {
@@ -175,6 +183,13 @@ void vofa_reset_channel_mask(void)
 {
 	vofa_mask_lo = 0xFFFFFFFFu;
 	vofa_mask_hi = 0xFFFFFFFFu;
+	vofa_fast_requested = false;
+}
+
+void vofa_set_fast_sampling(bool enabled)
+{
+	vofa_fast_requested = enabled;
+	vofa_request_config();
 }
 
 uint32_t vofa_get_channel_mask(uint8_t part)
@@ -399,6 +414,17 @@ static void Vofa_task(void *argument)
 		vTaskDelay(pdMS_TO_TICKS(VOFA_PERIOD_MS));
 		vofa_task_loop_count++;
 		uint8_t st = FOC_step_state();
+		uint16_t decim = vofa_fast_requested && cdc_acm_is_high_speed() ?
+			VOFA_FAST_SAMPLE_DECIM : VOFA_SAMPLE_DECIM;
+
+		if (decim != vofa_sample_decim) {
+			/* ISR 负责写入。切换采样间隔时丢弃留在队列里的旧帧。 */
+			taskENTER_CRITICAL();
+			vofa_tail = vofa_head;
+			vofa_sample_decim = decim;
+			taskEXIT_CRITICAL();
+			vofa_request_config();
+		}
 
 		if (st == 2U) { /* 阶跃采完: 优先上传, 期间不发波形 */
 			vofa_dump_step();

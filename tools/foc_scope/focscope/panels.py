@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .channels import CHANNELS, NCH, STATUS_ITEMS, fault_texts
+from .channels import CHANNELS, NCH, STATUS_ITEMS, WAVE_CHANNELS, fault_texts
 from .vofa_source import source_info
 from .fwconfig import load as _load_fw
 
@@ -777,7 +777,7 @@ class RightDataPanel(QWidget):
         self.name_labels = {}
         self.dots = {}
         self.checks = {}
-        for i in range(NCH):
+        for i in WAVE_CHANNELS:
             self.v.addWidget(self._make_row(i))
         # 派生: 母线功率
         self.power_val = self._add_derived("母线功率", "W", theme.FG)
@@ -816,7 +816,7 @@ class RightDataPanel(QWidget):
         self.visChanged.emit()
 
     def refresh_names(self):
-        for i in range(NCH):
+        for i in self.rows:
             self.name_labels[i].setText(self.model.disp[i])
             self.checks[i].blockSignals(True)
             self.checks[i].setChecked(self.model.shown[i])
@@ -856,9 +856,9 @@ class RightDataPanel(QWidget):
         self._last_values_at = now
         power = None
         stat = self.stat_mode and self.store is not None
-        for i in range(NCH):
+        for i in self.rows:
             v = vals[i] if i < len(vals) else None
-            sname = CHANNELS[i][0] if i < len(CHANNELS) else ""
+            sname = CHANNELS[i][0]
             if stat:
                 st = self.store.stats(i)
                 if st is None:
@@ -977,11 +977,11 @@ class ChannelDialog(QDialog):
         top.addStretch(1)
         lay.addLayout(top)
 
-        path, cnt, ok = source_info()
+        path, _, ok = source_info()
         if ok:
-            src = "已自动绑定固件 vofa.c · %d 通道" % cnt
+            src = "已自动绑定固件 vofa.c"
         else:
-            src = "未找到 vofa.c, 使用内置默认通道 · %d 通道" % NCH
+            src = "使用内置默认通道"
         text = "通道来源: " + src
         extra = _FW.summary()
         if extra:
@@ -993,7 +993,7 @@ class ChannelDialog(QDialog):
             self.lbl_src.setToolTip(path)
         lay.addWidget(self.lbl_src)
 
-        self.table = QTableWidget(NCH, 5)
+        self.table = QTableWidget(len(WAVE_CHANNELS), 5)
         self.table.setHorizontalHeaderLabels(["短名", "显示名", "增益", "偏置", "显示"])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
@@ -1005,8 +1005,8 @@ class ChannelDialog(QDialog):
         hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(4, QHeaderView.ResizeToContents)
 
-        for i in range(NCH):
-            self._fill_row(i)
+        for row, i in enumerate(WAVE_CHANNELS):
+            self._fill_row(row, i)
         lay.addWidget(self.table)
 
         brow = QHBoxLayout()
@@ -1030,22 +1030,22 @@ class ChannelDialog(QDialog):
         brow.addWidget(ok)
         lay.addLayout(brow)
 
-    def _fill_row(self, i):
+    def _fill_row(self, row, i):
         it0 = QTableWidgetItem(self.model.short[i])
         it0.setFlags(it0.flags() & ~Qt.ItemIsEditable)
         it0.setForeground(QColor(self.model.color[i]))
-        self.table.setItem(i, 0, it0)
-        self.table.setItem(i, 1, QTableWidgetItem(self.model.disp[i]))
-        self.table.setItem(i, 2, QTableWidgetItem(num(self.model.gain[i])))
-        self.table.setItem(i, 3, QTableWidgetItem(num(self.model.off[i])))
+        self.table.setItem(row, 0, it0)
+        self.table.setItem(row, 1, QTableWidgetItem(self.model.disp[i]))
+        self.table.setItem(row, 2, QTableWidgetItem(num(self.model.gain[i])))
+        self.table.setItem(row, 3, QTableWidgetItem(num(self.model.off[i])))
         it = QTableWidgetItem()
         it.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
         it.setCheckState(Qt.Checked if self.model.shown[i] else Qt.Unchecked)
-        self.table.setItem(i, 4, it)
+        self.table.setItem(row, 4, it)
 
     def _set_all(self, on):
-        for i in range(NCH):
-            self.table.item(i, 4).setCheckState(Qt.Checked if on else Qt.Unchecked)
+        for row in range(self.table.rowCount()):
+            self.table.item(row, 4).setCheckState(Qt.Checked if on else Qt.Unchecked)
 
     def result_values(self):
         span = cache = fs = None
@@ -1063,17 +1063,17 @@ class ChannelDialog(QDialog):
         return span, cache, fs
 
     def _accept(self):
-        for i in range(NCH):
-            name = self.table.item(i, 1).text().strip()
+        for row, i in enumerate(WAVE_CHANNELS):
+            name = self.table.item(row, 1).text().strip()
             if name:
                 self.model.disp[i] = name
             try:
-                self.model.gain[i] = float(self.table.item(i, 2).text())
+                self.model.gain[i] = float(self.table.item(row, 2).text())
             except (TypeError, ValueError):
                 pass
             try:
-                self.model.off[i] = float(self.table.item(i, 3).text())
+                self.model.off[i] = float(self.table.item(row, 3).text())
             except (TypeError, ValueError):
                 pass
-            self.model.shown[i] = self.table.item(i, 4).checkState() == Qt.Checked
+            self.model.set_shown(i, self.table.item(row, 4).checkState() == Qt.Checked)
         self.accept()

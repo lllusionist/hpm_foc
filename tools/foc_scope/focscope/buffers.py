@@ -8,7 +8,11 @@
 import math
 from array import array
 
-from .channels import NCH
+from .channels import NCH, index_of
+
+_CONTROL_PHASE = index_of("control_phase")
+_SENSORLESS_STATE = index_of("sl_state")
+_IF_DRIVE_STATES = (2, 3)  # SL_IF_RAMP, SL_HANDOVER
 
 try:                       # numpy 只用于加速抽点, 缺失时自动走纯 Python
     import numpy as _np
@@ -32,6 +36,12 @@ class DataStore:
     # ---------- 写入 ----------
     def append(self, vals):
         n = min(len(vals), NCH)
+        # I/f 曲线只画强拖时送给电流环的角度。录制仍使用原始帧。
+        if _CONTROL_PHASE is not None and _CONTROL_PHASE < n:
+            if (_SENSORLESS_STATE is None or _SENSORLESS_STATE >= n
+                    or vals[_SENSORLESS_STATE] not in _IF_DRIVE_STATES):
+                vals = list(vals)
+                vals[_CONTROL_PHASE] = math.nan
         if n > self.nch:
             # 帧新增通道时，前面的样本仍占用同一条时间轴。
             missing = array('f', [math.nan]) * self.count()

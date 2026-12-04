@@ -19,9 +19,12 @@
  * 避免更改 PWM 时同时改变上位机的采样间隔。 */
 #define VOFA_SAMPLE_RATE_HZ (200U)
 #define VOFA_SAMPLE_DECIM (PWM_FREQ_HZ / VOFA_SAMPLE_RATE_HZ)
+#define VOFA_FAST_SAMPLE_RATE_HZ (2000U)
+extern volatile uint16_t vofa_sample_decim;
 
 void vofa_start(void);
 void vofa_push_sample(void);
+void vofa_set_fast_sampling(bool enabled);
 void vofa_send(void);
 void vofa_request_config(void);
 void vofa_request_statusword(void);

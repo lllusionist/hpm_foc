@@ -21,6 +21,7 @@ CMD = {
     "getcfg": 0x3E,
     "get_status": 0x62,
     "vofa_mask_reset": 0x66,
+    "vofa_fast": 0x78,
     "curkp": 0x40, "curki": 0x41, "velkp": 0x42, "velki": 0x43, "poskp": 0x44,
     "curbw": 0x58, "motor_profile": 0x5F,
     "uv": 0x56, "ov": 0x57,

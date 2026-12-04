@@ -244,6 +244,9 @@ void USB_parse_frame(const UsbFrame *frame)
 	case USB_CMD_VOFA_MASK_RESET:
 		vofa_reset_channel_mask();
 		break;
+	case USB_CMD_VOFA_FAST:
+		vofa_set_fast_sampling(value > 0.5f);
+		break;
 
 	case USB_CMD_SET_VSRC:
 		foc_set_vsrc_measured(value > 0.5f ? 1U : 0U);

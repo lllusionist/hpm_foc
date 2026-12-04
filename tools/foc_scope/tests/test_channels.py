@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
 import unittest
 
+from PySide6.QtWidgets import QApplication
+
 from focscope.channels import ChannelModel, NCH, CHANNELS, FAULT_TEXT
 from focscope.fwconfig import _parse_faults, _parse_fs
+from focscope.panels import ChannelDialog, RightDataPanel
 
 
 class TestChannelModel(unittest.TestCase):
@@ -100,6 +103,34 @@ class TestChannelModel(unittest.TestCase):
         self.assertIn("母线过压", texts)
         self.assertIn("母线欠压", texts)
         self.assertEqual(fault_texts(0), ["无"])
+
+
+class TestWaveformChannels(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(
+            ["foc-scope-test", "-platform", "offscreen"]
+        )
+
+    def test_waveform_views_skip_debug_channels_without_shifting_later_channels(self):
+        model = ChannelModel()
+        model.load_cfg({"shown": [True] * NCH, "name": [c[1] for c in CHANNELS]})
+        visible = [*range(26), 51]
+        self.assertEqual(model.shown_channels(), visible)
+
+        panel = RightDataPanel(model)
+        self.addCleanup(panel.close)
+        self.assertEqual(list(panel.rows), visible)
+        dialog = ChannelDialog(model)
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog.table.rowCount(), len(visible))
+        self.assertEqual(dialog.table.item(len(visible) - 1, 0).text(), "control_phase")
+        self.assertEqual(dialog.table.item(len(visible) - 1, 1).text(), "I/f 强拖电角度")
+        dialog.table.item(len(visible) - 1, 1).setText("实际控制角")
+        dialog._set_all(True)
+        dialog._accept()
+        self.assertEqual(model.shown_channels(), visible)
+        self.assertEqual(model.disp[51], "实际控制角")
 
 
 if __name__ == "__main__":

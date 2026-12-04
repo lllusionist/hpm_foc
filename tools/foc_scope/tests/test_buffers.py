@@ -61,6 +61,23 @@ class TestDataStore(unittest.TestCase):
         k0, k1 = s.k_range(0.0, 1.0)
         self.assertEqual(k0, k1)
 
+    def test_if_angle_only_uses_current_loop_angle_during_forced_rotation(self):
+        s = DataStore()
+        control = index_of("control_phase")
+        observer = index_of("nfo_phase")
+        state = index_of("sl_state")
+        for stage in (0, 1, 2, 3, 4, 5, 6, math.nan):
+            frame = [0.0] * NCH
+            frame[control], frame[observer], frame[state] = 1.25, 2.5, stage
+            s.append(frame)
+            self.assertEqual(frame[control], 1.25)
+            self.assertEqual(s.latest(observer), 2.5)
+            self.assertEqual(s.latest(control), 1.25 if stage in (2, 3) else None)
+
+        s.append(frame[:control])
+        self.assertIsNone(s.latest(control))
+        self.assertEqual(s.stats(control), (1.25, 1.25, 1.25))
+
     def test_position_samples_keep_time_and_statistics_through_gaps(self):
         s = DataStore()
         target = index_of("pos_target")

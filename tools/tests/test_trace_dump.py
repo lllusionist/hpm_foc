@@ -1,5 +1,6 @@
 import pathlib
 import sys
+import tempfile
 import unittest
 
 
@@ -24,6 +25,22 @@ class _SerialCapture:
 
 
 class TraceDumpTests(unittest.TestCase):
+    def test_phase_csv_preserves_trace_rate_and_current_columns(self):
+        np = foc_trace_dump.np
+        samples = np.zeros((3, 12))
+        samples[:, 3] = [2, -1, -1]
+        samples[:, 4] = [0, np.sqrt(3), -np.sqrt(3)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'phase.csv'
+            foc_trace_dump.export_phase_csv(path, 20000, samples)
+            meta, note, header, *_ = path.read_text(encoding='utf-8').splitlines()
+            self.assertEqual(meta, '# 采样率: 20000 Hz')
+            self.assertIn('Ib、Ic', note)
+            self.assertEqual(header, 't_s,Ia,Ib,Ic')
+            exported = np.loadtxt(path, delimiter=',', skiprows=3, encoding='utf-8')
+        np.testing.assert_allclose(exported[:, 0], [0, .00005, .0001])
+        np.testing.assert_allclose(exported[:, 1:], [[2, -1, -1], [-1, 2, -1], [-1, -1, 2]])
+
     def test_finds_trace_header_after_binary_prefix(self):
         values = foc_trace_dump.np.arange(24, dtype="<f4")
         header = b"$TRACE,FS=20000,N=2,CH=48,NCH=12,START=0\n"

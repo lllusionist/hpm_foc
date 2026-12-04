@@ -1909,11 +1909,11 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 		return;
 	}
 
-	/* 波形采样由 20 kHz 降采样至 200 Hz (VOFA_SAMPLE_DECIM)；阶跃数据单独打包。 */
-	static uint8_t vofa_div = 0;
+	/* 实时波形从电流环采样分频，阶跃数据单独打包。 */
+	static uint16_t vofa_div = 0;
 
 	if (step_state == 0U) {
-		if (++vofa_div >= VOFA_SAMPLE_DECIM) {
+		if (++vofa_div >= vofa_sample_decim) {
 			vofa_div = 0;
 			vofa_push_sample();
 		}

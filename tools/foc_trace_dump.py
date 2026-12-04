@@ -21,6 +21,7 @@
 用法:
     python tools/foc_trace_dump.py                # 取回 + 摘要
     python tools/foc_trace_dump.py --csv          # 另存 CSV
+    python tools/foc_trace_dump.py --phase-csv phase.csv  # 导出三相电流供上位机回放
     python tools/foc_trace_dump.py --arm          # 先手动 arm 再等 N 秒取回
 """
 
@@ -189,10 +190,26 @@ def analyse(fs, arr, csv_path=None):
     return dict(eps=eps, nerr=nerr, imag=imag, nvel=nvel, dctrl=dctrl, t=t)
 
 
+def export_phase_csv(path, fs, samples):
+    """按 FOC Scope 的前三个波形通道导出板内原速率录波。"""
+    time_s = np.arange(len(samples)) / fs
+    ia = samples[:, 3]
+    beta_component = (math.sqrt(3.0) / 2.0) * samples[:, 4]
+    ib = -0.5 * ia + beta_component
+    ic = -0.5 * ia - beta_component
+    with open(path, 'w', encoding='utf-8', newline='') as stream:
+        stream.write(f'# 采样率: {fs:g} Hz\n')
+        stream.write('# Ia 为板内采样；Ib、Ic 按固件的 Clarke 变换和三相电流和为零重建\n')
+        np.savetxt(stream, np.column_stack((time_s, ia, ib, ic)),
+                   delimiter=',', header='t_s,Ia,Ib,Ic', comments='', fmt='%.9g')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="COM23")
     ap.add_argument("--csv", action="store_true")
+    ap.add_argument("--phase-csv", metavar="PATH",
+                    help="导出板内高速电流波形，可在 FOC Scope 中回放")
     ap.add_argument("--arm", action="store_true",
                     help="先发 0x6C 手动 arm, 等 --wait 秒后再取")
     ap.add_argument("--wait", type=float, default=2.0)
@@ -214,6 +231,9 @@ def main():
         if got is None:
             return 1
         fs, arr = got
+        if args.phase_csv:
+            export_phase_csv(args.phase_csv, fs, arr)
+            print("三相电流回放 CSV:", args.phase_csv)
         out = None
         if args.csv:
             d = os.path.join(os.path.dirname(os.path.abspath(__file__)),

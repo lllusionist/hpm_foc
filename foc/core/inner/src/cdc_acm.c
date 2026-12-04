@@ -192,6 +192,11 @@ void usbd_cdc_acm_set_dtr(uint8_t busid, uint8_t intf, bool dtr)
 		command_reader.used = 0U;
 }
 
+bool cdc_acm_is_high_speed(void)
+{
+    return usbd_get_ep_mps(cdc_busid, CDC_IN_EP) == USB_BULK_EP_MPS_HS;
+}
+
 bool cdc_acm_transmit(const uint8_t *buf, uint16_t len)
 {
     /* 上一包还没发完就直接丢掉这一包 —— 这里是任务/中断调的, 绝不能在这里等 */

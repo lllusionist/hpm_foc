@@ -84,6 +84,8 @@ class MainWindow(QWidget):
         if not math.isfinite(self.fs) or self.fs <= 0:
             self.fs = DEFAULT_FS
         self._live_fs = self.fs
+        self._device_wave_fs = None
+        self._fast_wave_requested = False
         self._replaying = False
         self.store = DataStore(self.fs, self.max_span, self.cache_span)
         self.recorder = Recorder(self.fs)
@@ -496,6 +498,9 @@ class MainWindow(QWidget):
                 plot.t_span = min(plot.t_span, self.max_span)
                 plot.follow = True
             self.clear_data()
+        elif self.fs != self._live_fs:
+            self.fs = self.store.fs = self._live_fs
+            self.clear_data()
         self._set_conn_ui(True)
         # 脚本可能留下裁剪后的波形布局。上位机使用完整通道表。
         self.send(CMD["vofa_mask_reset"])
@@ -509,6 +514,8 @@ class MainWindow(QWidget):
     def disconnect(self):
         if self.io.is_open() and not self.io.link_lost:
             self.send(CMD["disable"])
+            if self._fast_wave_requested:
+                self.send(CMD["vofa_fast"], 0.0)
         self.io.close()
         self._set_conn_ui(False)
 
@@ -526,6 +533,8 @@ class MainWindow(QWidget):
             button.setEnabled(on)
         self._last_fault = None
         if not on:
+            self._device_wave_fs = None
+            self._fast_wave_requested = False
             self._device_config = {}
             self._device_config_at = 0.0
             self._device_status = None
@@ -1031,6 +1040,22 @@ class MainWindow(QWidget):
             % self.cb_motor.currentText())
         QTimer.singleShot(600, self.request_config)
 
+    def _apply_wave_config(self, config):
+        rate = config.get("VFS", 0.0)
+        if rate <= 0 or not self.io.is_open():
+            return
+        self._device_wave_fs = rate
+        if self.fs != rate:
+            if self.recorder.is_active():
+                self._stop_record(auto=True)
+            # 配置回复和波形分开排队。切换时从新采样间隔重开时间轴。
+            self.io.poll()
+            self.fs = self.store.fs = rate
+            self.clear_data()
+            self._stat_frames = 0
+        if config.get("VFAST", 0.0) > rate and not self._fast_wave_requested:
+            self._fast_wave_requested = self.send(CMD["vofa_fast"], 1.0)
+
     def _apply_device_config(self, line):
         if not line.startswith("$FOCFG"):
             return
@@ -1049,6 +1074,7 @@ class MainWindow(QWidget):
             return
         self._device_config = kv
         self._device_config_at = time.monotonic()
+        self._apply_wave_config(kv)
         if self._motor_req is None or "PROF" in kv:
             self._cfg_wait_until = 0.0
         mapping = {"CURKP": "curkp", "CURKI": "curki", "CURBW": "curbw",
@@ -1500,6 +1526,9 @@ class MainWindow(QWidget):
 
     def open_settings(self):
         dlg = ChannelDialog(self.model, self.max_span, self.cache_span, self.fs, self)
+        if self._device_wave_fs is not None:
+            dlg.ent_fs.setReadOnly(True)
+            dlg.ent_fs.setToolTip("采样率由已连接的固件回报")
         if dlg.exec():
             self._sync_plots()
             self.right.refresh_names()
@@ -1514,7 +1543,7 @@ class MainWindow(QWidget):
                 self.store.cache_span = cache
                 self.store.trim()
                 self.overview.update()
-            if fs and math.isfinite(fs) and fs > 0:
+            if self._device_wave_fs is None and fs and math.isfinite(fs) and fs > 0:
                 self.fs = fs
                 self.store.fs = fs
                 if not self._replaying:

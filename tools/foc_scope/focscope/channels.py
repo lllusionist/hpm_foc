@@ -75,6 +75,14 @@ CHANNELS = [(s, d, u, theme.CURVE[i % len(theme.CURVE)])
 NCH = len(CHANNELS)
 FROM_VOFA = _parsed is not None
 
+# 波形菜单使用固件下标，录波文件仍按完整通道表存取。
+_HIDDEN_WAVE_PREFIXES = ("duty_", "adc_pp", "nfo_", "sl_", "vsrc_")
+_WAVE_DISPLAY_NAMES = {"control_phase": "I/f 强拖电角度"}
+WAVE_CHANNELS = tuple(
+    i for i, (short, _, _, _) in enumerate(CHANNELS)
+    if short == "nfo_phase" or not short.startswith(_HIDDEN_WAVE_PREFIXES)
+)
+
 # 故障码/状态灯 (自动从固件 foc.h 的 FOC_FAULT_* 读取, 读不到用内置表)
 from .fwconfig import load as _load_fw
 
@@ -163,7 +171,7 @@ class ChannelModel:
 
     def __init__(self):
         self.short = [c[0] for c in CHANNELS]
-        self.disp = [c[1] for c in CHANNELS]
+        self.disp = [_WAVE_DISPLAY_NAMES.get(short, disp) for short, disp, _, _ in CHANNELS]
         self.unit = [c[2] for c in CHANNELS]
         self.color = [c[3] for c in CHANNELS]
         self.gain = [1.0] * NCH
@@ -188,10 +196,10 @@ class ChannelModel:
         return raw * self.gain[i] + self.off[i]
 
     def set_shown(self, i, on):
-        self.shown[i] = bool(on)
+        self.shown[i] = i in WAVE_CHANNELS and bool(on)
 
     def shown_channels(self):
-        return [i for i in range(NCH) if self.shown[i]]
+        return [i for i in WAVE_CHANNELS if self.shown[i]]
 
     # ---------- 配置读写 ----------
     def to_cfg(self):
@@ -223,16 +231,19 @@ class ChannelModel:
                             continue
                         if key in ("name", "short") and not str(v).strip():
                             continue
+                        # 旧配置保存了原始默认名，界面改名后仍保留自定义名。
+                        if key == "name" and v == CHANNELS[i][1]:
+                            continue
                         cur[i] = v
                     except Exception:
                         pass
         shown = cfg.get("shown")
-        if isinstance(shown, list):
-            for i in range(min(len(shown), NCH)):
-                self.shown[i] = bool(shown[i])
-        else:
+        if not isinstance(shown, list):
             # 兼容旧配置: 取原图2 可见性
             vis = cfg.get("vis")
             if isinstance(vis, list) and len(vis) == 2:
-                for i in range(min(len(vis[1]), NCH)):
-                    self.shown[i] = bool(vis[1][i])
+                shown = vis[1]
+        if isinstance(shown, list):
+            for i in WAVE_CHANNELS:
+                if i < len(shown):
+                    self.set_shown(i, shown[i])
