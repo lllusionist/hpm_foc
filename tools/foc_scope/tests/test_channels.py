@@ -70,6 +70,8 @@ class TestChannelModel(unittest.TestCase):
                          ("control_phase", "电流环实际控制角", "rad"))
         self.assertEqual(CHANNELS[52][:3],
                          ("nfo_reversal_active", "桥接角来源0关1编码器2NFO3模型", ""))
+        self.assertEqual(CHANNELS[53][:3],
+                         ("nfo_vel", "NFO+PLL估算转速", "rps"))
         self.assertEqual(FAULT_TEXT[0], "无")
 
     def test_reads_c_block_comment_on_fast_overcurrent_code(self):
@@ -115,18 +117,29 @@ class TestWaveformChannels(unittest.TestCase):
     def test_waveform_views_skip_debug_channels_without_shifting_later_channels(self):
         model = ChannelModel()
         model.load_cfg({"shown": [True] * NCH, "name": [c[1] for c in CHANNELS]})
-        visible = [*range(26), 51]
+        visible = [*range(26), 51, 53]
         self.assertEqual(model.shown_channels(), visible)
 
         panel = RightDataPanel(model)
         self.addCleanup(panel.close)
-        self.assertEqual(list(panel.rows), visible)
+        expected_grouped = [
+            6, 7, 15,
+            0, 1, 2, 16, 3, 4, 5, 8,
+            9, 21,
+            22, 23, 24, 14,
+            53, 25, 51,
+            10, 11, 12, 13, 17, 18, 19, 20,
+        ]
+        self.assertEqual(list(panel.rows), expected_grouped)
+        self.assertEqual(set(panel.rows), set(visible))
         dialog = ChannelDialog(model)
         self.addCleanup(dialog.close)
         self.assertEqual(dialog.table.rowCount(), len(visible))
-        self.assertEqual(dialog.table.item(len(visible) - 1, 0).text(), "control_phase")
-        self.assertEqual(dialog.table.item(len(visible) - 1, 1).text(), "I/f 强拖电角度")
-        dialog.table.item(len(visible) - 1, 1).setText("实际控制角")
+        self.assertEqual(dialog.table.item(len(visible) - 2, 0).text(), "control_phase")
+        self.assertEqual(dialog.table.item(len(visible) - 2, 1).text(), "I/f 强拖电角度")
+        self.assertEqual(dialog.table.item(len(visible) - 1, 0).text(), "nfo_vel")
+        self.assertEqual(dialog.table.item(len(visible) - 1, 1).text(), "NFO+PLL估算转速")
+        dialog.table.item(len(visible) - 2, 1).setText("实际控制角")
         dialog._set_all(True)
         dialog._accept()
         self.assertEqual(model.shown_channels(), visible)

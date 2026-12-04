@@ -158,7 +158,7 @@ static bool vofa_send_config(void)
 /* 批量发送 */
 /* USB CDC 约 1000 包/s: ADC 分频采样入环形缓冲, 任务每 1ms 打包,
  * 有效采样率与 USB 包率解耦 */
-#define VOFA_NCH 53
+#define VOFA_NCH 54
 #define VOFA_BATCH_MAX (MAX_BUFFER_SIZE / (VOFA_NCH * 4 + 4))
 
 static float vofa_ring[VOFA_RING][VOFA_NCH];
@@ -296,8 +296,12 @@ static void vofa_snapshot(float *d)
 	d[48] = FOC.adc_pp[2];      /* Ic 采样峰峰值 (A) */
 	d[49] = FOC.vsrc_err;       /* 实测电压 与 占空比重建 的 αβ 差值 (V) */
 	d[50] = (float)FOC.vsrc_measured; /* 观测器电压来源 0=重建 1=实测 */
+	float nfo_vel = (Config.pole_pairs > 0 && isfinite(FOC.nfo_phase_vel)) ?
+		(FOC.nfo_phase_vel / (M_2PI * (float)Config.pole_pairs)) :
+		NAN;
 	d[51] = FOC.control_phase;       /* 电流环实际控制角 (rad) */
 	d[52] = FOC.nfo_reversal_active; /* 桥接角来源 0关1编码器2NFO3模型 */
+	d[53] = nfo_vel;		 /* NFO+PLL估算转速 (rps) */
 }
 
 /* 由 ADC 中断按分频调用 */

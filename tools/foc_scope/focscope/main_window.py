@@ -11,7 +11,7 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
     QSplitter, QLineEdit, QToolButton, QFrame, QMessageBox, QButtonGroup, QScrollArea,
-    QFileDialog, QCheckBox,
+    QFileDialog, QCheckBox, QInputDialog,
 )
 
 from . import theme
@@ -24,6 +24,7 @@ from .plot import PlotWidget, OverviewWidget
 from .panels import (TitleBar, LeftPanel, RightDataPanel, StatusBarWidget,
                      ChannelDialog, IconRail, num, TargetSlider)
 from .recorder import Recorder, write_csv, default_dir, make_filename
+from .presets import merge_presets
 from .test_workflow import NfoTestDialog
 
 CMD_NAME = {v: k for k, v in CMD.items()}
@@ -44,6 +45,8 @@ MODE_NAMES = (*MODES, "NFO 无感", "NFO 电流")
 NFO_STAGES = {1: "NFO 预定位", 2: "I/f 强拖", 3: "等待 NFO 接管", 4: "NFO 闭环"}
 NFO_REPLY_TIMEOUT = 2.0
 CURRENT_CONFIG_FIELDS = {"clim": "CLIM", "ibus_oc": "IBUSOC", "phase_oc": "PHASEOC"}
+_NFO_PHASE_VEL_IDX = index_of("nfo_phase_vel")
+_NFO_VEL_IDX = index_of("nfo_vel")
 
 TARGET_DEFS = {
     # (标签, 命令键, 最小, 最大, 步长) —— 量程取自固件 current_limit / velocity_limit
@@ -119,11 +122,16 @@ class MainWindow(QWidget):
         self._is_max = False
         self._normal_geo = None
 
+        self._motor_presets = merge_presets(self.cfg.get("motor_presets"))
+        active_preset = self.cfg.get("active_preset")
+        self._active_preset = active_preset if active_preset in self._motor_presets else "风机"
+
         self._build()
         self._wire()
         self._set_conn_ui(False)
         self.left.apply_stepper_cfg(self.cfg.get("steppers") or {})
         self.left.set_param_mode(self.cfg.get("param_mode", 1))
+        self.left.set_presets(list(self._motor_presets.keys()), self._active_preset)
         self._update_target_defs()
         self._apply_saved_view()
 
@@ -362,6 +370,10 @@ class MainWindow(QWidget):
         self.sld_target = TargetSlider()
         self.sld_target.setMinimumHeight(34)
         row2.addWidget(self.sld_target, 1)
+        self.btn_target_lim = QPushButton("上限")
+        self.btn_target_lim.setFixedHeight(26)
+        self.btn_target_lim.setToolTip("点击直接修改当前滑条的限幅上限")
+        row2.addWidget(self.btn_target_lim)
         self.btn_send_target = QToolButton()
         self.btn_send_target.setToolTip("发送目标值（回车）")
         self.btn_send_target.setFixedHeight(26)
@@ -420,6 +432,10 @@ class MainWindow(QWidget):
             s.changed.connect(lambda v, k=key: self._motor_stepper_send(k, v))
             s.sent.connect(lambda v, k=key: self._motor_stepper_send(k, v))
             s.configChanged.connect(self._save_cfg_later)
+        self.left.cmb_preset.activated.connect(lambda _idx: self.apply_local_preset())
+        self.left.btn_preset_apply.clicked.connect(lambda: self.apply_local_preset())
+        self.left.btn_preset_save.clicked.connect(self.save_current_preset)
+        self.left.btn_preset_save_as.clicked.connect(self.save_current_preset_as)
         self.left.cmb_param_mode.activated.connect(self._on_param_mode_changed)
         self.left.btn_apply_manual.clicked.connect(self.apply_manual_params)
 
@@ -435,6 +451,7 @@ class MainWindow(QWidget):
         self.btn_clear.clicked.connect(self.clear_data)
         self.btn_freeze.clicked.connect(self.toggle_freeze)
         self.btn_auto.clicked.connect(self.autoscale_all)
+        self.btn_target_lim.clicked.connect(self._edit_target_limit)
         self.btn_send_target.clicked.connect(self._send_target_now)
         self.cb_nfo_if.toggled.connect(self._refresh_nfo_controls)
         self.sld_target.valueChanged.connect(self._on_target_slider)
@@ -687,6 +704,122 @@ class MainWindow(QWidget):
             elif self.send(CMD["param_mode"], 0.0):
                 self.request_config()
                 self.statusbar.flash("已切到自动校准模式，请接编码器后运行校准 (0x27)")
+
+    def _snapshot_current_preset(self):
+        ms = self.left.motor_steppers
+        st = self.left.steppers
+        return {
+            "pole_pairs": float(int(round(ms["pole_pairs"].value()))),
+            "phase_r": float(ms["phase_r"].value()),
+            "phase_l_uh": float(ms["phase_l_uh"].value()),
+            "flux_mwb": float(ms["flux_mwb"].value()),
+            "vel_lim": float(ms["vel_lim"].value()),
+            "clim": float(ms["manual_clim"].value()),
+            "phase_oc": float(ms["manual_phase_oc"].value()),
+            "ibus_oc": float(st["ibus_oc"].value()),
+            "curbw": float(st["curbw"].value()),
+            "vel_kp": float(ms["manual_vel_kp"].value()),
+            "vel_ki": float(ms["manual_vel_ki"].value()),
+            "pos_kp": float(st["poskp"].value()),
+            "uv": float(st["uv"].value()),
+            "ov": float(st["ov"].value()),
+            "param_mode": int(self.left.current_param_mode()),
+            "use_if": bool(self.cb_nfo_if.isChecked()),
+            "if_current": self.ent_if_current.text().strip(),
+        }
+
+    def save_current_preset(self):
+        name = self.left.current_preset_name() or self._active_preset
+        if not name:
+            return False
+        self._motor_presets[name] = self._snapshot_current_preset()
+        self._active_preset = name
+        self.left.set_presets(list(self._motor_presets.keys()), name)
+        self.save_cfg()
+        self.statusbar.flash(f"已保存当前全部参数到本地配置「{name}」")
+        return True
+
+    def save_current_preset_as(self):
+        base = self.left.current_preset_name() or "新电机"
+        name, ok = QInputDialog.getText(
+            self, "另存为本地电机配置", "配置名称：", text=base,
+        )
+        name = name.strip() if ok else ""
+        if not name:
+            return False
+        self._motor_presets[name] = self._snapshot_current_preset()
+        self._active_preset = name
+        self.left.set_presets(list(self._motor_presets.keys()), name)
+        self.save_cfg()
+        self.statusbar.flash(f"已另存本地电机配置「{name}」")
+        return True
+
+    def apply_local_preset(self, name=None):
+        target_name = name or self.left.current_preset_name()
+        preset = self._motor_presets.get(target_name)
+        if not preset:
+            return False
+        connected = self.io.is_open() and not self.io.link_lost
+        if connected and (self._enable_requested or self._nfo_busy()):
+            self.left.set_presets(list(self._motor_presets.keys()), self._active_preset)
+            self.statusbar.flash("请先失能再切换本地电机配置")
+            return False
+
+        ms = self.left.motor_steppers
+        st = self.left.steppers
+        ms["pole_pairs"].set_value(preset["pole_pairs"])
+        ms["phase_r"].set_value(preset["phase_r"])
+        ms["phase_l_uh"].set_value(preset["phase_l_uh"])
+        ms["flux_mwb"].set_value(preset["flux_mwb"])
+        ms["vel_lim"].set_value(preset["vel_lim"])
+        ms["manual_clim"].set_value(preset["clim"])
+        ms["manual_phase_oc"].set_value(preset["phase_oc"])
+        ms["manual_vel_kp"].set_value(preset["vel_kp"])
+        ms["manual_vel_ki"].set_value(preset["vel_ki"])
+
+        st["clim"].set_value(preset["clim"])
+        st["phase_oc"].set_value(preset["phase_oc"])
+        st["ibus_oc"].set_value(preset["ibus_oc"])
+        st["curbw"].set_value(preset["curbw"])
+        st["velkp"].set_value(preset["vel_kp"])
+        st["velki"].set_value(preset["vel_ki"])
+        st["poskp"].set_value(preset["pos_kp"])
+        st["uv"].set_value(preset["uv"])
+        st["ov"].set_value(preset["ov"])
+
+        self._cur_lim = max(0.001, float(preset["clim"]))
+        self._vel_lim = max(0.001, float(preset["vel_lim"]))
+        self._update_target_defs()
+        self.left.set_param_mode(preset.get("param_mode", 1))
+        self.cb_nfo_if.setChecked(bool(preset.get("use_if", True)))
+        self.ent_if_current.setText(str(preset.get("if_current", "") or ""))
+        self._active_preset = target_name
+        self.left.set_presets(list(self._motor_presets.keys()), target_name)
+        self._refresh_nfo_controls()
+        self.save_cfg()
+
+        if not connected:
+            self.statusbar.flash(f"已切换本地配置「{target_name}」（连接串口后可一键写入驱动器）")
+            return True
+
+        for key in ("uv", "ov", "poskp"):
+            if not self.send(CMD[key], st[key].value()):
+                return False
+        if "IBUSOC" in self._device_config:
+            if not self.send(CMD["ibus_oc"], st["ibus_oc"].value()):
+                return False
+        if not self.apply_manual_params():
+            return False
+        if "IFCUR" in self._device_config:
+            try:
+                if_cur = float(self.ent_if_current.text().strip())
+            except ValueError:
+                if_cur = 0.0
+            if math.isfinite(if_cur) and if_cur > 0.0:
+                self.send(CMD["sensorless_if_current"], if_cur)
+                self.request_config()
+        self.statusbar.flash(f"已一键切换到「{target_name}」并写入驱动器")
+        return True
 
     def apply_manual_params(self):
         params = self._valid_manual_motor_params()
@@ -1007,10 +1140,7 @@ class MainWindow(QWidget):
                 if math.isfinite(iq):
                     self.lbl_nfo_state.setText(f"NFO 电流闭环 · {iq:+.2f} A")
                 return
-            pp = self._device_config.get("PP", 0)
-            speed = vals[index_of("nfo_phase_vel")]
-            if pp > 0 and math.isfinite(speed):
-                self.lbl_nfo_state.setText(f"NFO 闭环 · {speed * 60 / (math.tau * pp):.0f} rpm")
+            self.lbl_nfo_state.setText(NFO_STAGES[4])
 
     def _update_target_defs(self):
         self._target_defs[0] = ("目标电流 (A)", "torque", -self._cur_lim, self._cur_lim, 0.001)
@@ -1320,6 +1450,8 @@ class MainWindow(QWidget):
             self.sld_target.blockSignals(False)
             self.ent_target.setText("0")
             self.sld_target.setEnabled(False)
+            self.btn_target_lim.setText("±—")
+            self.btn_target_lim.setEnabled(False)
             self.ent_target.setEnabled(False)
             self.btn_send_target.setEnabled(False)
             return
@@ -1327,6 +1459,15 @@ class MainWindow(QWidget):
         self._target_key = key
         self._target_step = step
         self.lbl_target.setText(label)
+        if key == "velocity":
+            self.btn_target_lim.setText(f"±{hi:g} rps")
+            self.btn_target_lim.setEnabled(True)
+        elif key == "torque":
+            self.btn_target_lim.setText(f"±{hi:g} A")
+            self.btn_target_lim.setEnabled(True)
+        else:
+            self.btn_target_lim.setText(f"±{hi:g} rad")
+            self.btn_target_lim.setEnabled(False)
         self.sld_target.set_scale(step, 3)
         self.sld_target.blockSignals(True)
         self.sld_target.setMinimum(int(round(lo / step)))
@@ -1336,6 +1477,18 @@ class MainWindow(QWidget):
         self.sld_target.blockSignals(False)
         if not preserve:
             self.ent_target.setText("0")
+        if self._mode in NFO_OP_MODES:
+            tip = (f"当前电流滑条范围 ±{self._cur_lim:g} A（同步自驱动器「电流限制 A」）"
+                   if self._mode == NFO_CURRENT_MODE else
+                   f"当前速度滑条范围 ±{self._vel_lim:g} rps（同步自驱动器「速度限值rps」；"
+                   "若要调高，请先失能再到「参数配置 → 速度限值rps」修改）")
+        elif self._target_key == "velocity":
+            tip = f"当前速度滑条范围 ±{self._vel_lim:g} rps（同步自驱动器「速度限值rps」）"
+        elif self._target_key == "torque":
+            tip = f"当前电流滑条范围 ±{self._cur_lim:g} A（同步自驱动器「电流限制 A」）"
+        else:
+            tip = ""
+        self.sld_target.setToolTip(tip)
         self.sld_target.setEnabled(True)
         self.ent_target.setEnabled(True)
         self.btn_send_target.setEnabled(True)
@@ -1343,6 +1496,50 @@ class MainWindow(QWidget):
     def _on_target_slider(self, iv):
         if self._target_key is not None:
             self.ent_target.setText(num(iv * self._target_step, 3))
+
+    def _edit_target_limit(self):
+        if self._target_key not in ("velocity", "torque"):
+            return
+        if self._target_key == "velocity":
+            if self.io.is_open() and not self.io.link_lost and (self._enable_requested or self._nfo_busy()):
+                self.statusbar.flash("请先点「失能」，再修改速度上限")
+                return
+            val, ok = QInputDialog.getDouble(
+                self, "修改速度滑条上限",
+                "速度限值 VLIM (rps，会同步写入驱动器并解锁进度条)：",
+                self._vel_lim, 1.0, 500.0, 1,
+            )
+            if not ok:
+                return
+            self._vel_lim = float(val)
+            self.left.motor_steppers["vel_lim"].set_value(self._vel_lim)
+            self._update_target_defs()
+            self._save_cfg_later()
+            if self.io.is_open() and not self.io.link_lost:
+                if self.send(CMD["vel_lim"], self._vel_lim):
+                    self.request_config()
+                    self.statusbar.flash(f"已发送速度限值 VLIM = {self._vel_lim:g} rps")
+            else:
+                self.statusbar.flash(f"已将速度滑条上限设为 ±{self._vel_lim:g} rps")
+            return
+        max_clim = 14.4
+        if "PHASEOC" in self._device_config:
+            max_clim = min(14.4, self._device_config["PHASEOC"] * 0.9)
+        val, ok = QInputDialog.getDouble(
+            self, "修改电流滑条上限",
+            f"电流限制 CLIM (A，当前上限 {max_clim:g} A)：",
+            min(self._cur_lim, max_clim), 0.5, max(0.5, max_clim), 2,
+        )
+        if not ok:
+            return
+        self._cur_lim = float(val)
+        self.left.steppers["clim"].set_value(self._cur_lim)
+        self.left.motor_steppers["manual_clim"].set_value(self._cur_lim)
+        self._update_target_defs()
+        self._save_cfg_later()
+        if self.io.is_open() and not self.io.link_lost:
+            if self.send(CMD["clim"], self._cur_lim):
+                self.request_config()
 
     def _send_target_now(self):
         if self._target_key is None:
@@ -1359,8 +1556,12 @@ class MainWindow(QWidget):
         lo = self.sld_target.minimum() * step
         hi = self.sld_target.maximum() * step
         if self._mode in NFO_OP_MODES and not lo <= v <= hi:
-            name, unit = ("电流", "A") if self._mode == NFO_CURRENT_MODE else ("速度", "rps")
-            self.statusbar.flash(f"{name}范围为 {lo:g} 至 {hi:g} {unit}，请按 {unit} 输入")
+            if self._mode == NFO_CURRENT_MODE:
+                self.statusbar.flash(f"电流范围为 {lo:g} 至 {hi:g} A，请按 A 输入")
+            else:
+                self.statusbar.flash(
+                    f"速度范围为 {lo:g} 至 {hi:g} rps，请按 rps 输入（可在失能后到「参数配置 → 速度限值rps」调大上限）"
+                )
             return
         v = min(max(v, lo), hi)
         iv = int(round(v / step))
@@ -1602,7 +1803,7 @@ class MainWindow(QWidget):
         self._replaying = True
         self.store.clear()
         for row in arr:
-            self.store.append(row[1:1 + NCH])
+            self.store.append(self._with_derived_channels(row[1:1 + NCH]))
         if fs and fs > 0:
             self.fs = fs
             self.store.fs = fs
@@ -1627,6 +1828,24 @@ class MainWindow(QWidget):
             import traceback
             traceback.print_exc()
 
+    def _with_derived_channels(self, vals):
+        """补齐上位机派生通道（旧 53 通道固件或旧录波自动算出 NFO+PLL 机械转速）."""
+        if _NFO_VEL_IDX is None or _NFO_PHASE_VEL_IDX is None:
+            return vals
+        if len(vals) > _NFO_VEL_IDX and math.isfinite(vals[_NFO_VEL_IDX]):
+            return vals
+        if len(vals) <= _NFO_VEL_IDX:
+            out = list(vals) + [math.nan] * (_NFO_VEL_IDX + 1 - len(vals))
+        else:
+            out = list(vals)
+        pp = self._device_config.get("PP") or self.left.motor_steppers["pole_pairs"].value()
+        raw = out[_NFO_PHASE_VEL_IDX] if _NFO_PHASE_VEL_IDX < len(out) else math.nan
+        if pp and pp > 0 and math.isfinite(raw):
+            out[_NFO_VEL_IDX] = raw / (math.tau * float(pp))
+        else:
+            out[_NFO_VEL_IDX] = math.nan
+        return out
+
     def _tick_impl(self):
         if self.io.link_lost and self.io.is_open():
             self.io.close()
@@ -1645,7 +1864,7 @@ class MainWindow(QWidget):
                 self.cb_motor.setCurrentIndex(-1)
                 self._update_calibration_button()
             self.statusbar.flash("未收到设备参数回应 (固件可能未烧录带读取命令的版本)")
-        frames = self._collect()
+        frames = [self._with_derived_channels(vals) for vals in self._collect()]
         # 录制独立于“曲线冻结”: 冻结只停绘图, 不影响记录
         if self.recorder.is_active():
             for vals in frames:
@@ -1800,6 +2019,8 @@ class MainWindow(QWidget):
             "cur_limit": self._cur_lim,
             "vel_limit": self._vel_lim,
             "param_mode": self.left.current_param_mode(),
+            "active_preset": self._active_preset,
+            "motor_presets": self._motor_presets,
             "record_max_sec": self.record_max_sec,
             "split": self.split.sizes(),
             "channels": self.model.to_cfg(),

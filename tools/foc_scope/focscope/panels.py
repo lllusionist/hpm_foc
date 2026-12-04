@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .channels import CHANNELS, NCH, STATUS_ITEMS, WAVE_CHANNELS, fault_texts
+from .channels import CHANNELS, NCH, STATUS_ITEMS, WAVE_CHANNELS, fault_texts, index_of
 from .vofa_source import source_info
 from .fwconfig import load as _load_fw
 
@@ -529,6 +529,30 @@ class LeftPanel(QWidget):
         wl.addWidget(cf)
         wl.addStretch(1)
 
+        # ---- 本地电机配置（一键切换） ----
+        cf, cv = card("本地电机配置")
+        prow = QHBoxLayout()
+        prow.setSpacing(6)
+        self.cmb_preset = QComboBox()
+        self.cmb_preset.setToolTip("选择已保存的本地电机方案，点击后一键填入界面（已连接且失能时同步写入驱动器）")
+        prow.addWidget(self.cmb_preset, 1)
+        self.btn_preset_apply = QPushButton("应用")
+        self.btn_preset_apply.setObjectName("Accent")
+        self.btn_preset_apply.setToolTip("把当前选中的本地方案填入界面并写入驱动器")
+        prow.addWidget(self.btn_preset_apply)
+        cv.addLayout(prow)
+
+        srow = QHBoxLayout()
+        srow.setSpacing(6)
+        self.btn_preset_save = QPushButton("保存当前到方案")
+        self.btn_preset_save.setToolTip("把当前左侧的全部电机/驱动器/保护参数保存到当前选中的本地方案")
+        self.btn_preset_save_as = QPushButton("另存为...")
+        self.btn_preset_save_as.setToolTip("以新名称新建一套本地电机参数方案")
+        srow.addWidget(self.btn_preset_save, 1)
+        srow.addWidget(self.btn_preset_save_as)
+        cv.addLayout(srow)
+        cl.addWidget(cf)
+
         # ---- 无感参数模式（默认手动填参） ----
         cf, cv = card("无感参数模式")
         self.cmb_param_mode = QComboBox()
@@ -559,7 +583,7 @@ class LeftPanel(QWidget):
              "单相定子电感 L (µH，1 mH = 1000 µH)"),
             ("flux_mwb", "磁链 mWb", (_FW.get_float("flux_linkage", 0.00065) or 0.00065) * 1e3, 0.001, 500.0, 0.01, 3,
              "永磁体磁链 ψf (mWb) = 示波器滑行法 Ke(V_peak/Hz) / 2π × 1000"),
-            ("vel_lim", "速度限值rps", _FW.get_float("velocity_limit", 40.0) or 40.0, 1.0, 200.0, 1.0, 1,
+            ("vel_lim", "速度限值rps", _FW.get_float("velocity_limit", 40.0) or 40.0, 1.0, 500.0, 1.0, 1,
              "机械转速上限 (rps，1 rps = 60 rpm)"),
             ("manual_clim", "电流限制 A", 8.0, 0.5, 14.4, 0.5, 2,
              "dq 电流指令限幅 (A)，须 ≤ 相过流 × 0.9；5210 典型 8 A，4310 云台 1.5 A"),
@@ -667,8 +691,25 @@ class LeftPanel(QWidget):
                 "当前：自动校准模式 —— 需连接编码器，点击工具栏「校准」(0x27) 完成后即可运行有感或无感。"
             )
 
-    # 兼容旧调用名
-    show_page = set_page
+    def show_page(self, index):
+        self.set_page(index)
+
+    def set_presets(self, names, active=None):
+        """填充本地电机方案下拉框并选中 active（不触发切换信号）."""
+        blocked = self.cmb_preset.blockSignals(True)
+        self.cmb_preset.clear()
+        for name in names:
+            self.cmb_preset.addItem(name, name)
+        idx = self.cmb_preset.findData(active) if active else -1
+        if idx < 0 and self.cmb_preset.count() > 0:
+            idx = 0
+        if idx >= 0:
+            self.cmb_preset.setCurrentIndex(idx)
+        self.cmb_preset.blockSignals(blocked)
+
+    def current_preset_name(self):
+        data = self.cmb_preset.currentData()
+        return data if data is not None else self.cmb_preset.currentText().strip()
 
     def populate_ports(self, infos):
         """填充串口下拉 (USB 优先, 蓝牙最后), 默认选第一个 USB."""
@@ -728,6 +769,8 @@ class LeftPanel(QWidget):
             except (KeyError, TypeError, ValueError):
                 continue
             if mx > mn and st > 0:
+                if k == "vel_lim" and mx < s.hi:
+                    mx = s.hi
                 s.set_range(mn, mx, st)
             if k in self.motor_steppers and "val" in d:
                 try:
@@ -777,13 +820,47 @@ class RightDataPanel(QWidget):
         self.name_labels = {}
         self.dots = {}
         self.checks = {}
-        for i in WAVE_CHANNELS:
-            self.v.addWidget(self._make_row(i))
-        # 派生: 母线功率
-        self.power_val = self._add_derived("母线功率", "W", theme.FG)
+        self.power_val = None
+        groups = [
+            ("速度", ("vel_set", "vel", "phase_vel")),
+            ("电流", ("Ia", "Ib", "Ic", "isum", "Id", "Iq", "Iq_set", "torque")),
+            ("母线", ("Vbus", "Ibus")),
+            ("位置", ("pos_target", "pos_actual", "pos_error", "phase")),
+            ("无感", ("nfo_vel", "nfo_phase", "control_phase")),
+            ("电压与状态", ("Vmag", "sat", "Vd", "Vq", "Va", "Vb", "Vc", "fault", "statusword")),
+        ]
+        seen = set()
+        wave_set = set(WAVE_CHANNELS)
+        for title_text, keys in groups:
+            indices = []
+            for key in keys:
+                idx = index_of(key)
+                if idx is not None and idx in wave_set and idx not in seen:
+                    seen.add(idx)
+                    indices.append(idx)
+            if not indices and title_text != "母线":
+                continue
+            self._add_group_header(title_text)
+            for idx in indices:
+                self.v.addWidget(self._make_row(idx))
+            if title_text == "母线":
+                self.power_val = self._add_derived("母线功率", "W", theme.FG)
+        rest = [i for i in WAVE_CHANNELS if i not in seen]
+        if rest:
+            self._add_group_header("其他")
+            for idx in rest:
+                self.v.addWidget(self._make_row(idx))
         self.v.addStretch(1)
         scroll.setWidget(inner)
         lay.addWidget(scroll, 1)
+
+    def _add_group_header(self, title):
+        lb = QLabel(title)
+        lb.setObjectName("Dim")
+        lb.setStyleSheet(
+            "color:%s;background:transparent;font-weight:600;padding-top:4px;" % theme.FG_FAINT
+        )
+        self.v.addWidget(lb)
 
     def _make_row(self, i):
         row = QWidget()
@@ -854,7 +931,8 @@ class RightDataPanel(QWidget):
         if not force and now - self._last_values_at < 0.08:
             return
         self._last_values_at = now
-        power = None
+        vbus_val = None
+        ibus_val = None
         stat = self.stat_mode and self.store is not None
         for i in self.rows:
             v = vals[i] if i < len(vals) else None
@@ -877,7 +955,7 @@ class RightDataPanel(QWidget):
                 continue
             if v is None:
                 txt = "-"
-            elif sname.startswith("fault"):
+            elif sname.startswith("fault") or sname == "statusword":
                 mask = int(round(v))
                 txt = "/".join(fault_texts(mask)) if mask else "无"
             elif sname.startswith("sat"):
@@ -888,11 +966,11 @@ class RightDataPanel(QWidget):
                 self.rows[i].setText(txt)
                 self._row_txt[i] = txt
             if sname.startswith("Vbus"):
-                power = v
-            elif sname.startswith("Ibus") and power is not None:
-                p = power * v
-                self.power_val.setText(num(p, 3))
-                power = None
+                vbus_val = v
+            elif sname.startswith("Ibus"):
+                ibus_val = v
+        if not stat and self.power_val is not None and vbus_val is not None and ibus_val is not None:
+            self.power_val.setText(num(vbus_val * ibus_val, 3))
 
 
 class StatusBarWidget(QFrame):

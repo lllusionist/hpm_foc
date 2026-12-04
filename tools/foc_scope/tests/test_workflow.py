@@ -119,7 +119,7 @@ class TestNfoMode(unittest.TestCase):
         w._send_target_value(7.5)
         self.assertNotIn(call(CMD["velocity"], 7.5), self.tx.call_args_list)
         self.feedback(4, 480)
-        self.assertEqual(w.lbl_nfo_state.text(), "NFO 闭环 · 480 rpm")
+        self.assertEqual(w.lbl_nfo_state.text(), "NFO 闭环")
         self.assertFalse(w.mode_buttons[2].isEnabled())
         w._send_target_value(-8.0)
         self.tx.assert_called_with(CMD["velocity"], -8.0)
@@ -565,6 +565,74 @@ class TestNfoMode(unittest.TestCase):
         self.assertIn(call(CMD["phase_r"], 0.0192), writes)
         self.assertIn(call(CMD["velkp"], 0.66), writes)
         self.assertIn(call(CMD["velki"], 20.8), writes)
+
+    def test_high_speed_vel_limit_upgrades_legacy_cap_and_expands_slider(self):
+        w = self.window
+        w.left.apply_stepper_cfg({
+            "vel_lim": {"min": 1.0, "max": 200.0, "step": 1.0, "val": 80.0},
+        })
+        vel_lim = w.left.motor_steppers["vel_lim"]
+        self.assertGreaterEqual(vel_lim.hi, 500.0)
+        vel_lim.set_value(299.0)
+        vel_lim.plus.click()
+        self.assertEqual(vel_lim.value(), 300.0)
+
+        w.mode_buttons[main_window.NFO_MODE].click()
+        w._apply_device_config(self.CONFIG.replace("VLIM=40", "VLIM=300"))
+        self.assertEqual(w.sld_target.minimum(), -300000)
+        self.assertEqual(w.sld_target.maximum(), 300000)
+        self.assertEqual(vel_lim.value(), 300.0)
+        self.assertEqual(w.btn_target_lim.text(), "±300 rps")
+
+        self.tx.reset_mock()
+        with patch.object(main_window.QInputDialog, "getDouble", return_value=(350.0, True)):
+            w.btn_target_lim.click()
+        self.assertEqual(w.sld_target.maximum(), 350000)
+        self.assertEqual(vel_lim.value(), 350.0)
+        self.assertEqual(self.tx.call_args_list, [
+            call(CMD["vel_lim"], 350.0), call(CMD["getcfg"], None),
+        ])
+
+    def test_legacy_53ch_frame_computes_nfo_mechanical_speed_channel(self):
+        w = self.window
+        w._apply_device_config("$FOCFG,CAL=0,PMODE=1,PP=2,R=0.348,L=7.8e-5,LAM=0.002744,VLIM=300,OP=1,INV=0")
+        legacy = [0.0] * 53
+        legacy[26] = 2.0 * 3.141592653589793 * 2.0 * 50.0
+        with patch.object(w, "_collect", return_value=[legacy]):
+            w._tick_impl()
+        self.assertAlmostEqual(w.store.latest(53), 50.0, places=3)
+
+    def test_local_motor_presets_switch_between_5210_and_fan_and_persist(self):
+        w = self.window
+        self.assertIn("朗宇 5210", w._motor_presets)
+        self.assertIn("风机", w._motor_presets)
+        self.assertEqual(w._motor_presets["风机"]["phase_r"], 0.0975)
+        self.assertEqual(w._motor_presets["风机"]["phase_l_uh"], 33.0)
+
+        w.mode_buttons[main_window.NFO_MODE].click()
+        w._apply_device_config(self.CONFIG + ",IBUSOC=12,PHASEOC=14,IFCUR=5,IFHZ=80,IFHOLD=1.5")
+        self.tx.reset_mock()
+        self.assertTrue(w.apply_local_preset("朗宇 5210"))
+        ms = w.left.motor_steppers
+        self.assertEqual(ms["pole_pairs"].value(), 14.0)
+        self.assertAlmostEqual(ms["phase_r"].value(), 0.0192, places=4)
+        self.assertEqual(w.sld_target.maximum(), 40000)
+        self.assertIn(call(CMD["pole_pairs"], 14.0), self.tx.call_args_list)
+        self.assertIn(call(CMD["phase_r"], 0.0192), self.tx.call_args_list)
+
+        ms["vel_lim"].set_value(55.0)
+        self.assertTrue(w.save_current_preset())
+        self.tx.reset_mock()
+        self.assertTrue(w.apply_local_preset("风机"))
+        self.assertEqual(ms["pole_pairs"].value(), 2.0)
+        self.assertAlmostEqual(ms["phase_r"].value(), 0.0975, places=4)
+        self.assertEqual(ms["phase_l_uh"].value(), 33.0)
+        self.assertEqual(w.sld_target.maximum(), 400000)
+        self.assertIn(call(CMD["pole_pairs"], 2.0), self.tx.call_args_list)
+        self.assertIn(call(CMD["phase_l"], 33.0 * 1e-6), self.tx.call_args_list)
+
+        self.assertTrue(w.apply_local_preset("朗宇 5210"))
+        self.assertEqual(ms["vel_lim"].value(), 55.0)
 
 
 if __name__ == "__main__":

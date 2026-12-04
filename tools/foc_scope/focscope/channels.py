@@ -65,6 +65,7 @@ _FALLBACK = [
     ("vsrc_measured", "观测器电压来源 0=重建 1=实测", ""),
     ("control_phase", "电流环实际控制角", "rad"),
     ("nfo_reversal_active", "低速桥接角来源0关1编码器2NFO3模型", ""),
+    ("nfo_vel", "NFO+PLL估算转速", "rps"),
 ]
 
 _parsed = load_channels()
@@ -80,7 +81,7 @@ _HIDDEN_WAVE_PREFIXES = ("duty_", "adc_pp", "nfo_", "sl_", "vsrc_")
 _WAVE_DISPLAY_NAMES = {"control_phase": "I/f 强拖电角度"}
 WAVE_CHANNELS = tuple(
     i for i, (short, _, _, _) in enumerate(CHANNELS)
-    if short == "nfo_phase" or not short.startswith(_HIDDEN_WAVE_PREFIXES)
+    if short in ("nfo_phase", "nfo_vel") or not short.startswith(_HIDDEN_WAVE_PREFIXES)
 )
 
 # 故障码/状态灯 (自动从固件 foc.h 的 FOC_FAULT_* 读取, 读不到用内置表)

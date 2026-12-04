@@ -52,7 +52,7 @@ class TestJustfloatParser(unittest.TestCase):
                              0.1, -0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8,
                              4.0, 0.12, 80.0, 12.5, 150.0, 0.0, 200000.0,
                              0.07, 0.065, 0.09, 0.5, 1.0,
-                             2.75, 1.0)
+                             2.75, 1.0, 50.0)
         self.assertEqual(NCH, len(extended))
         p = JustfloatParser()
         frames = p.feed(self._frame(*legacy) + self._frame(*extended))
