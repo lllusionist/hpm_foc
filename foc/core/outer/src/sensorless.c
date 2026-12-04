@@ -52,8 +52,8 @@ void sl_default_config(sl_cfg_t *cfg)
 	 *    (8 rps 达 99.9%), 故在此尝试接管。 */
 	cfg->align_current_a = 3.0f;
 	cfg->align_time_s = 0.80f;
-	cfg->if_current_a = 5.0f;
-	cfg->handover_current_a = 1.5f;
+	cfg->if_current_a = SL_IF_CURRENT_DEFAULT_A;
+	cfg->handover_current_a = SL_IF_HANDOVER_CURRENT_DEFAULT_A;
 	/* 对拖实测在固定降流段先停转，I-f 默认保留电流至锁相。 */
 	cfg->handover_taper_hz = 0.0f;
 	cfg->if_start_hz = 2.0f;
@@ -121,6 +121,8 @@ bool sl_init(sl_t *sl, const sl_cfg_t *cfg)
 	sl->if_direction = 1.0f;
 	sl->if_angle = 0.0f;
 	sl->acquired = false;
+	sl->direct_proven = false;
+	sl->assist_target_iq = 0.0f;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
 	sl->vel_diff_ema = SL_VEL_DIFF_INVALID;
@@ -145,6 +147,8 @@ bool sl_start(sl_t *sl)
 	sl->if_direction = 1.0f;
 	sl->if_angle = 0.0f;
 	sl->acquired = false;
+	sl->direct_proven = false;
+	sl->assist_target_iq = 0.0f;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
 	sl->vel_diff_ema = SL_VEL_DIFF_INVALID;
@@ -189,6 +193,8 @@ void sl_abort(sl_t *sl)
 	sl->if_direction = 1.0f;
 	sl->if_angle = 0.0f;
 	sl->acquired = false;
+	sl->direct_proven = false;
+	sl->assist_target_iq = 0.0f;
 	sl->id_base = 0.0f;
 	sl->blend_off = 0.0f;
 	sl->vel_diff_ema = SL_VEL_DIFF_INVALID;
@@ -218,7 +224,11 @@ bool sl_override_idq(const sl_t *sl)
 
 float sl_if_hold_iq(const sl_t *sl)
 {
-	float current = sl->cfg.handover_taper_hz > 0.0f ?
+	float current;
+
+	if (sl->assist_target_iq != 0.0f)
+		return sl->assist_iq;
+	current = sl->cfg.handover_taper_hz > 0.0f ?
 		sl->cfg.handover_current_a : sl->cfg.if_current_a;
 
 	return sl->if_direction * current;
@@ -234,7 +244,7 @@ static float sl_if_current_now(const sl_t *sl)
 		return sl_if_hold_iq(sl);
 	if (sl->state != SL_IF_RAMP)
 		return 0.0f;
-	if (sl->cfg.handover_taper_hz == 0.0f)
+	if (sl->assist_target_iq != 0.0f || sl->cfg.handover_taper_hz == 0.0f)
 		return sl_if_hold_iq(sl);
 
 	start_hz = sl->cfg.handover_hz - sl->cfg.handover_taper_hz;
@@ -327,6 +337,26 @@ static void sl_enter_if(sl_t *sl)
 	sl->hold_cnt = 0U;
 }
 
+bool sl_start_assist(sl_t *sl, float iq, float target, float ramp_a_per_s)
+{
+	if (!sl || !sl->direct || sl->direct_proven ||
+	    (sl->state != SL_FAILED && sl->state != SL_ABORTED) ||
+	    !isfinite(iq) || !isfinite(target) || target == 0.0f ||
+	    !isfinite(ramp_a_per_s) || ramp_a_per_s <= 0.0f)
+		return false;
+
+	sl->direct = false;
+	sl->acquired = false;
+	sl->if_direction = copysignf(1.0f, target);
+	sl->assist_iq = iq;
+	sl->assist_target_iq = target;
+	sl->assist_ramp_a_per_s = ramp_a_per_s;
+	sl->ticks = 0U;
+	sl->status = SL_OK;
+	sl_enter_if(sl);
+	return true;
+}
+
 /* 限制控制角跳变。高速时在正常每拍转角之外保留少量校正余量。 */
 #define SL_MAX_PHASE_STEP 0.06f
 #define SL_PHASE_CORRECTION_STEP 0.01f
@@ -381,6 +411,12 @@ void sl_step(sl_t *sl, float dt, sl_nfo_quality_t quality, float nfo_phase,
 		sl->t_s += dt;
 		sl->ticks_f += dt;
 		sl->ticks++;
+		if (sl->assist_target_iq != 0.0f) {
+			float diff = sl->assist_target_iq - sl->assist_iq;
+			float step = sl->assist_ramp_a_per_s * dt;
+
+			sl->assist_iq += fminf(fmaxf(diff, -step), step);
+		}
 
 		if (sl->state == SL_IF_RAMP) {
 			sl->if_hz += sl->cfg.if_ramp_hz_per_s * dt;
@@ -486,6 +522,21 @@ void sl_step(sl_t *sl, float dt, sl_nfo_quality_t quality, float nfo_phase,
 
 	case SL_NFO:
 		sl->t_s += dt;
+		if (sl->direct && sl->acquired && !sl->direct_proven) {
+			if (!nfo_valid) {
+				sl->hold_cnt = 0U;
+			} else if ((float)++sl->hold_cnt * dt >=
+				   SL_NFO_GRACE_S) {
+				sl->direct_proven = true;
+				sl->hold_cnt = 0U;
+			}
+		}
+		if (sl->direct && !sl->direct_proven &&
+		    sl->t_s >= SL_DIRECT_START_TIMEOUT_S) {
+			sl->state = SL_FAILED;
+			sl->status = SL_ERR_NO_LOCK;
+			break;
+		}
 		if (!sl->direct && sl->nfo_ticks < sl->cfg.angle_blend_ticks)
 			sl->if_angle = wrap_2pi(sl->if_angle +
 				SL_TWO_PI * sl->if_hz * sl->if_direction * dt);
@@ -502,10 +553,6 @@ void sl_step(sl_t *sl, float dt, sl_nfo_quality_t quality, float nfo_phase,
 			if (sl->hold_cnt >= sl->cfg.handover_hold) {
 				sl->acquired = true;
 				sl->hold_cnt = 0U;
-			} else if (sl->t_s >= SL_DIRECT_START_TIMEOUT_S) {
-				sl->state = SL_FAILED;
-				sl->status = SL_ERR_NO_LOCK;
-				break;
 			}
 			/* 校验中断时，沿最后可信速度预测，再衰减到零。 */
 			if (!sl->acquired && quality == SL_NFO_INVALID &&

@@ -22,11 +22,10 @@ void CONFIG_apply_motor_profile(int32_t profile)
 {
 	if (profile == MOTOR_PROFILE_5210) {
 		// 5210: KV300, 44A(本板限 ±16.5A)
-		Config.phase_resistance = 0.030f;
-		Config.phase_inductance = 9.0e-6f;
-		// 极对数/磁链待标定
-		Config.pole_pairs = 0;
-		Config.flux_linkage = 0.0f;
+		Config.phase_resistance = 0.0192f;
+		Config.phase_inductance = 5.74e-6f;
+		Config.pole_pairs = 14;
+		Config.flux_linkage = 0.000664f;
 		Config.current_limit = 8.0f;
 		Config.velocity_limit = 40.0f;
 		Config.protect_over_current = 12.0f;
@@ -43,13 +42,10 @@ void CONFIG_apply_motor_profile(int32_t profile)
 		// 实际交叉频率 = ωc·L_meas/L_real, 偏大 2~3 倍; 所以这里取 300Hz,
 		// 落到实际 ~800Hz. 等 L 标定修准后再往上调.
 		Config.current_ctrl_bw = 300.0f;
-		Config.current_ramp_rate = 200.0f;
+		Config.current_ramp_rate = 25.0f;
 		Config.velocity_ramp_rate = 50.0f;
-		// 5210 实测惯量 J≈2e-5 (原按 1.5e-4 整定, 差 7 倍), 原增益
-		// 3.31/104.1 把速度环交越推到 75Hz, 在 3rps 处持续自激
-		// (实测 70.8Hz, Iq 峰峰值 5.0A)。按辨识惯量重算并留 2 倍余量,
-		// 实测 0.66/20.8: Iq 峰峰 0.93A、NFO 角差 22°->13°。
-		Config.vel_p_gain = 0.66f;
+		/* 5210 台架手动无感参数，空载速度环用编码器独立验证。 */
+		Config.vel_p_gain = 1.65f;
 		Config.vel_i_gain = 20.8f;
 		Config.calib_drag_v_min = 0.55f; // 只用于打印
 		// 同速校验时不被齿槽卡停
@@ -182,7 +178,7 @@ void config_init(void)
 	Config.version = CONFIG_VERSION;
 
 	/* 通用参数 (与电机型号无关) */
-	Config.default_op_mode = CONTROL_MODE_POSITION_FILTER;
+	Config.default_op_mode = CONTROL_MODE_VELOCITY_RAMP;
 	Config.pos_p_gain = 5.0f;
 	Config.current_ff_gain = 0.001f;
 	Config.anticogging_enable = 1;
@@ -200,12 +196,10 @@ void config_init(void)
 	Config.current_kp = 0.0f;
 	Config.current_ki = 0.0f;
 
-	/* 电机相关参数由档位表统一填充, 避免 config_init 和
-	 * CONFIG_apply_motor_profile 重复维护两份 4310 参数 */
-	CONFIG_apply_motor_profile(MOTOR_PROFILE_4310);
+	/* 空白 Flash 使用当前台架的 5210 手动无感参数。 */
+	CONFIG_apply_motor_profile(MOTOR_PROFILE_5210);
 
-	/* apply 会把 calib_valid 清零, 这里保持 false */
-	Config.calib_valid = false;
+	Config.param_mode = PARAM_MODE_MANUAL;
 
 	Config.crc32 = CONFIG_calculate_crc(&Config);
 

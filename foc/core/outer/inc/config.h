@@ -9,8 +9,11 @@
 // 布局版本: magic+version 变更时旧 Flash 配置自动失效
 // v1 = 原始布局 (crc32 只覆盖部分字段)
 // v2 = crc32 移到最后, 覆盖全部字段 (本次变更)
-#define CONFIG_MAGIC   0x5A5A1236   /* magic 也变更, 确保与 v1 记录不兼容 */
-#define CONFIG_VERSION 2U
+#define CONFIG_MAGIC   0x5A5A1237   /* magic 也变更, 确保与旧版记录不兼容 */
+#define CONFIG_VERSION 3U
+
+#define PARAM_MODE_AUTO_CALIB 0 /* 自动校准模式（需接编码器跑 0x27） */
+#define PARAM_MODE_MANUAL     1 /* 手动填参无感模式（免编码器） */
 
 #define OFFSET_LUT_NUM 512U
 #define COGGING_MAP_NUM 512U // 512点 × 2字节 = 1024字节
@@ -79,6 +82,7 @@ typedef struct {
 	float vel_integrator_limit; // Flash v2 旧积分限幅，保留用于回退固件
 	float friction_move_a;      // 动摩擦前馈电流 (A)
 	float friction_break_a;     // 静摩擦前馈电流 (A)
+	int32_t param_mode;         // 参数模式: 0=自动校准 1=手动填参无感
 
 	// crc32 必须是最后一个字段: CONFIG_calculate_crc 覆盖其之前的所有内容
 	uint32_t crc32; // 结构体整体CRC32校验 (覆盖除自身外的全部字段)
@@ -86,7 +90,7 @@ typedef struct {
 
 // 电机配置档编号 (USB 0x5F 下发时直接传编号, $FOCFG 的 PROF 也是它)
 #define MOTOR_PROFILE_4310 0 // 云台 4310: 8.29Ω/3.4mH/14 对极/0.9A
-#define MOTOR_PROFILE_5210 1 // 航模 5210: 0.03Ω/9µH/KV300/44A
+#define MOTOR_PROFILE_5210 1 // 航模 5210: KV300，44 A
 #define MOTOR_PROFILE_2312 2 // 航模 2312: 0.144Ω/28.5µH/7 对极/KV960
 #define MOTOR_PROFILE_MAX MOTOR_PROFILE_2312
 

@@ -25,18 +25,19 @@ TM = 20          # 顶部时间轴留白
 BM = 22          # 底部时间轴留白
 
 
-def _draw_trace(painter, points):
-    """用缺失样本断开曲线，避免把两段有效数据连起来。"""
-    poly = QPolygonF()
-    for x, y in points:
-        if math.isfinite(y):
-            poly.append(QPointF(x, y))
-        elif not poly.isEmpty():
-            if poly.size() >= 2:
-                painter.drawPolyline(poly)
-            poly.clear()
-    if poly.size() >= 2:
-        painter.drawPolyline(poly)
+_PEN_CACHE = {}
+
+
+def _pen(color, width=1.0):
+    """按 (颜色, 线宽) 缓存 QPen —— 每帧要 setPen 几十次, 避免重复构造."""
+    key = (color, width)
+    pen = _PEN_CACHE.get(key)
+    if pen is None:
+        pen = QPen(QColor(color))
+        pen.setWidthF(width)
+        pen.setCosmetic(True)      # 关键: 非 cosmetic 宽笔在自交折线上极慢
+        _PEN_CACHE[key] = pen
+    return pen
 
 
 class PlotWidget(QWidget):
@@ -152,12 +153,6 @@ class PlotWidget(QWidget):
         return "%.4f" % v
 
     # ================= 绘制 =================
-    @staticmethod
-    def _pen(color, width=1.0):
-        pen = QPen(QColor(color))
-        pen.setWidthF(width)
-        pen.setCosmetic(True)          # 关键: 非 cosmetic 宽笔在自交折线上极慢
-        return pen
 
     def paintEvent(self, ev):
         p = QPainter(self)
@@ -167,8 +162,7 @@ class PlotWidget(QWidget):
         pw, ph = x1 - x0, y1 - y0
         if pw < 20 or ph < 20:
             return
-        if self.store.total > 0 and self._auto_pending:
-            self.autoscale(follow=False)
+        # 先把跟随位置推到最新, 否则首帧自动量程会按 t_right=0 这个空窗口算
         if self.follow and not self.frozen:
             self.t_right = self.store.t_right()
         if self.t_span > self.max_span:
@@ -177,6 +171,8 @@ class PlotWidget(QWidget):
             self.t_span = 0.5
         if not math.isfinite(self.t_right):
             self.t_right = self.t_span
+        if self.store.total > 0 and self._auto_pending:
+            self.autoscale(follow=False)
         tL = self.t_right - self.t_span
         ymin, ymax = self.y_min, self.y_max
         if not (math.isfinite(ymin) and math.isfinite(ymax) and ymax > ymin):
@@ -193,26 +189,53 @@ class PlotWidget(QWidget):
         if nvis >= 2:
             envelope = nvis > 2 * pw
             ncol = max(1, int(pw))
+            # 逐点算 x/y 时把这些量提到循环外, 少做乘法和属性查找
+            xk = xsc / self.store.fs          # 每样本的像素宽度
+            xb = x0 - tL * xsc                # k = 0 时的像素 x
+            yb = y1 + ymin * ysc              # y = yb - 值*ysc
             p.save()
             p.setClipRect(QRectF(x0, y0, x1 - x0, y1 - y0))
+            # 曲线是 1px 细线, 关掉抗锯齿: 视觉上几乎无差别, 但省掉大量边缘混合
+            p.setRenderHint(QPainter.Antialiasing, False)
             for c in self.channels:
-                g, o = self.model.gain[c], self.model.off[c]
-                p.setPen(self._pen(self.model.color[c], 1.0))
+                g = self.model.gain[c]
+                o = self.model.off[c]
+                p.setPen(_pen(self.model.color[c], 1.0))
+                # 复用同一个 QPointF 直接 append 进 QPolygonF:
+                # 逐点 new QPointF 约 1.28us, 复用+setX/setY 约 0.35us (实测 3.6 倍)
+                pt = QPointF()
+                setX = pt.setX
+                setY = pt.setY
+                poly = QPolygonF()
+                ap = poly.append
                 if envelope:
-                    columns = self.store.envelope(c, k0, k1, ncol)
-                    samples = (point for imn, vmin, imx, vmax in columns
-                               for point in ((imn, vmin), (imx, vmax)))
+                    for imn, vmin, imx, vmax in self.store.envelope(c, k0, k1, ncol):
+                        if vmin == vmin:            # NaN 判断, 比 isfinite() 少一次函数调用
+                            setX(xb + imn * xk); setY(yb - (vmin * g + o) * ysc); ap(pt)
+                            setX(xb + imx * xk); setY(yb - (vmax * g + o) * ysc); ap(pt)
+                        else:
+                            if poly.size() > 1:
+                                p.drawPolyline(poly)
+                            poly = QPolygonF()
+                            ap = poly.append
                 else:
                     base_k, vals = self.store.raw(c, k0, k1)
-                    samples = enumerate(vals, start=base_k)
-                _draw_trace(p, (
-                    (x0 + (k / self.store.fs - tL) * xsc,
-                     y1 - (value * g + o - ymin) * ysc)
-                    for k, value in samples
-                ))
+                    k = base_k
+                    for v in vals:
+                        if v == v:
+                            setX(xb + k * xk); setY(yb - (v * g + o) * ysc); ap(pt)
+                        else:
+                            if poly.size() > 1:
+                                p.drawPolyline(poly)
+                            poly = QPolygonF()
+                            ap = poly.append
+                        k += 1
+                if poly.size() > 1:
+                    p.drawPolyline(poly)
+            p.setRenderHint(QPainter.Antialiasing, True)
             p.restore()
 
-        p.setPen(self._pen(theme.PLOT_AXIS, 1.0))
+        p.setPen(_pen(theme.PLOT_AXIS, 1.0))
         p.drawRect(QRectF(x0, y0, x1 - x0, y1 - y0))
 
         self._draw_cursor(p, x0, y0, x1, y1, tL, xsc, ysc, ymin)
@@ -230,9 +253,9 @@ class PlotWidget(QWidget):
             n = 0
             while t <= self.t_right + 1e-12 and n < 200:
                 gx = x0 + (t - tL) / self.t_span * pw
-                p.setPen(self._pen(theme.PLOT_GRID, 1.0))
+                p.setPen(_pen(theme.PLOT_GRID, 1.0))
                 p.drawLine(QPointF(gx, y0), QPointF(gx, y1))
-                p.setPen(self._pen(theme.FG_DIM, 1.0))
+                p.setPen(_pen(theme.FG_DIM, 1.0))
                 label = self._fmt(t, tstep)
                 if first:
                     label = label + " s"
@@ -250,9 +273,9 @@ class PlotWidget(QWidget):
             n = 0
             while v <= ymax + 1e-12 and n < 200:
                 gy = y1 - (v - ymin) / (ymax - ymin) * (y1 - y0)
-                p.setPen(self._pen(theme.PLOT_GRID, 1.0))
+                p.setPen(_pen(theme.PLOT_GRID, 1.0))
                 p.drawLine(QPointF(x0, gy), QPointF(x1, gy))
-                p.setPen(self._pen(theme.FG_DIM, 1.0))
+                p.setPen(_pen(theme.FG_DIM, 1.0))
                 p.drawText(QRectF(x1 + 6, gy - 9, RM - 8, 18),
                            Qt.AlignLeft | Qt.AlignVCenter, self._fmt(v, ystep))
                 v += ystep
@@ -268,7 +291,7 @@ class PlotWidget(QWidget):
 
         # 鼠标在 Y 轴刻度区: 画一条横线并显示该处数值
         if in_yband:
-            p.setPen(self._pen(theme.ACCENT, 1.0))
+            p.setPen(_pen(theme.ACCENT, 1.0))
             p.drawLine(QPointF(x0, my), QPointF(x1, my))
             val = ymin + (y1 - my) / max(1e-12, ysc)
             p.setFont(QFont(theme.MONO, 9))
@@ -279,7 +302,7 @@ class PlotWidget(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(QColor(255, 255, 255, 210)))
             p.drawRoundedRect(r, 3, 3)
-            p.setPen(self._pen(theme.ACCENT, 1.0))
+            p.setPen(_pen(theme.ACCENT, 1.0))
             p.drawText(QRectF(x1 + 6, my - fm.height() / 2.0, RM - 8, fm.height()),
                        Qt.AlignLeft | Qt.AlignVCenter, txt)
             return
@@ -287,7 +310,7 @@ class PlotWidget(QWidget):
         # 鼠标在 X 轴刻度区: 画一条竖线
         if in_xband:
             xk = min(max(mx, x0), x1)
-            p.setPen(self._pen(theme.ACCENT, 1.0))
+            p.setPen(_pen(theme.ACCENT, 1.0))
             p.drawLine(QPointF(xk, y0), QPointF(xk, y1))
             return
 
@@ -298,7 +321,7 @@ class PlotWidget(QWidget):
         k = int(round(tcur * self.store.fs))
         k = max(self.store.base, min(k, self.store.total - 1))
         xk = x0 + (k / self.store.fs - tL) * xsc
-        p.setPen(self._pen("#e05555", 1.0))
+        p.setPen(_pen("#e05555", 1.0))
         p.drawLine(QPointF(xk, y0), QPointF(xk, y1))
 
         # 读数: 时间行 + 各通道 (按波形颜色)
@@ -323,7 +346,7 @@ class PlotWidget(QWidget):
         bx = min(xk + 14, x1 - w - 2)
         by = min(max(my - h // 2, y0 + 2), y1 - h - 2)
         # 透明背景 (不遮挡波形), 只留淡边框
-        p.setPen(self._pen(theme.BORDER, 1.0))
+        p.setPen(_pen(theme.BORDER, 1.0))
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(QRectF(bx, by, w, h), 5, 5)
         ty = by + 6
@@ -337,7 +360,7 @@ class PlotWidget(QWidget):
             p.setFont(QFont(theme.MONO, 9))
             tip = "已暂停跟随 · 双击恢复"
             tw = p.fontMetrics().horizontalAdvance(tip) + 12
-            p.setPen(self._pen(theme.ACCENT, 1.0))
+            p.setPen(_pen(theme.ACCENT, 1.0))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(QRectF(x1 - tw - 4, y0 + 4, tw, 18), 5, 5)
             p.drawText(QPointF(x1 - tw + 2, y0 + 17), tip)
@@ -529,21 +552,34 @@ class OverviewWidget(QWidget):
         ysc = ph / max(1e-12, hi - lo)
         xsc = pw / max(1e-12, full)
 
-        def X(k):
-            return x0 + (k / self.store.fs - tA) * xsc
-
         p.save()
         p.setClipRect(QRectF(x0, y0, x1 - x0, y1 - y0))
+        p.setRenderHint(QPainter.Antialiasing, False)
+        xf = xsc / self.store.fs
+        xb = x0 - tA * xsc
+        yb = y1 + lo * ysc
         for color, g, o, env in envs:
-            p.setPen(PlotWidget._pen(color, 1.0))
-            _draw_trace(p, (
-                (X(k), y1 - (value * g + o - lo) * ysc)
-                for imn, vmin, imx, vmax in env
-                for k, value in ((imn, vmin), (imx, vmax))
-            ))
+            p.setPen(_pen(color, 1.0))
+            pt = QPointF()
+            setX = pt.setX
+            setY = pt.setY
+            poly = QPolygonF()
+            ap = poly.append
+            for imn, vmin, imx, vmax in env:
+                if vmin == vmin:
+                    setX(xb + imn * xf); setY(yb - (vmin * g + o) * ysc); ap(pt)
+                    setX(xb + imx * xf); setY(yb - (vmax * g + o) * ysc); ap(pt)
+                else:
+                    if poly.size() > 1:
+                        p.drawPolyline(poly)
+                    poly = QPolygonF()
+                    ap = poly.append
+            if poly.size() > 1:
+                p.drawPolyline(poly)
+        p.setRenderHint(QPainter.Antialiasing, True)
         p.restore()
 
-        p.setPen(PlotWidget._pen(theme.PLOT_AXIS, 1.0))
+        p.setPen(_pen(theme.PLOT_AXIS, 1.0))
         p.drawRect(QRectF(x0, y0, x1 - x0, y1 - y0))
 
         # 视窗 (win_left/win_span 是秒, 不能走 X() 的样本号映射)
@@ -553,13 +589,13 @@ class OverviewWidget(QWidget):
         vx1 = max(x0, min(vx1, x1))
         if vx1 - vx0 < 2:
             vx1 = min(x1, vx0 + 2)
-        p.setPen(PlotWidget._pen(theme.ACCENT, 1.0))
+        p.setPen(_pen(theme.ACCENT, 1.0))
         p.setBrush(QBrush(QColor(26, 115, 232, 45)))
         p.drawRect(QRectF(vx0, y0, vx1 - vx0, y1 - y0))
 
         # 当前观看位置的蓝色竖线 (视窗中心)
         vxm = (vx0 + vx1) / 2.0
-        p.setPen(PlotWidget._pen(theme.ACCENT, 2.0))
+        p.setPen(_pen(theme.ACCENT, 2.0))
         p.drawLine(QPointF(vxm, y0), QPointF(vxm, y1))
 
         p.setPen(QPen(QColor(theme.FG_FAINT)))

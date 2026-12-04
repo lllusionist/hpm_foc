@@ -56,8 +56,7 @@ void CONTROLLER_reset(void);
 void CONTROLLER_set_friction_ff(uint8_t en);
 uint8_t CONTROLLER_get_friction_ff(void);
 void CONTROLLER_sync_callback(void);
-/* 把"使能前下发的指令缓冲"取到生效值。必须在 CONTROLLER_reset() 之后调用
- * (reset 会清生效值), 由 FSM 进入 RUN 时执行, 保证时序确定。 */
+/* 进入 RUN 时应用新模式、重置控制环并锁存启动给定。 */
 void CONTROLLER_apply_pending(void);
 int CONTROLLER_set_op_mode(tControlMode mode);
 int CONTROLLER_set_home(void);

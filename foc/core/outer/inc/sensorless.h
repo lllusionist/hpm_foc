@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* 无感状态机。直接启动在静态预定位后进入 NFO 闭环。
+/* 无感状态机。静态预定位后可以尝试直接启动或 I-f 升频。
  *
  * 设计约束 (见 docs/FOC_ROADMAP.md 阶段 2):
  *  - 静止时反电势为零, NFO 无法凭空收敛, 所以必须先给转子一个已知角;
@@ -20,6 +20,8 @@
 #define SL_NFO_GRACE_S 0.20f
 #define SL_DIRECT_START_TIMEOUT_S 1.50f
 #define SL_IF_HANDOVER_DEFAULT_HZ 80.0f
+#define SL_IF_CURRENT_DEFAULT_A 5.0f
+#define SL_IF_HANDOVER_CURRENT_DEFAULT_A 1.5f
 
 typedef enum {
 	SL_IDLE = 0,	/* 未启动, 角度源仍是编码器 */
@@ -94,6 +96,10 @@ typedef struct {
 	uint32_t nfo_ticks; /* 接管后经过的拍数 */
 	bool direct;
 	bool acquired;
+	bool direct_proven; /* 已连续确认直启锁相，退出启动恢复窗口 */
+	float assist_iq;
+	float assist_target_iq;
+	float assist_ramp_a_per_s;
 	/* 接管瞬间的 d 轴电流基数 (A): I-f 帧的 q 轴电流换到 NFO 帧后
 	 * 落在 d 轴上, 大小 = if_current * sin(帧差)。由 sl_id_ref() 乘上
 	 * sl_id_blend() 得到实际 Id 给定。 */
@@ -114,6 +120,8 @@ bool sl_init(sl_t *sl, const sl_cfg_t *cfg);
 bool sl_start(sl_t *sl);
 bool sl_start_if(sl_t *sl, bool reverse);
 bool sl_start_direct(sl_t *sl);
+/* 直启超时或初次锁相不稳时，接续上一拍 q 轴电流启动一次 I-f。 */
+bool sl_start_assist(sl_t *sl, float iq, float target, float ramp_a_per_s);
 
 /* 中止并回到 IDLE, 保留配置. */
 void sl_abort(sl_t *sl);

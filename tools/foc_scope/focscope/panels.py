@@ -2,13 +2,13 @@
 """界面组件: 标题栏 / 左侧控制面板 / 右侧数据面板 / 底部状态栏 / 通道设置对话框."""
 from time import monotonic
 
-from PySide6.QtCore import Qt, Signal, QRectF, QPointF
+from PySide6.QtCore import Qt, Signal, QRectF, QPointF, QSize
 from PySide6.QtGui import QColor, QPainter, QPixmap, QPen, QBrush, QFont, QIcon
 from PySide6.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QToolButton, QComboBox, QLineEdit,
     QVBoxLayout, QHBoxLayout, QGridLayout, QSlider, QScrollArea, QDialog,
     QTableWidget, QTableWidgetItem, QHeaderView, QCheckBox, QAbstractItemView,
-    QSizePolicy, QDoubleSpinBox, QStyle, QToolTip,
+    QSizePolicy, QDoubleSpinBox, QStyle, QToolTip, QButtonGroup, QStackedWidget,
 )
 
 from . import theme
@@ -49,6 +49,90 @@ def card(title):
         t.setObjectName("CardTitle")
         v.addWidget(t)
     return f, v
+
+
+def _nav_icon(kind, color, size=18):
+    """用 QPainter 现画 18x18 的线性图标, 不依赖外部资源文件."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    pen = QPen(QColor(color))
+    pen.setWidthF(1.5)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    s = float(size)
+    if kind == "wave":
+        pts = [(0.08, 0.56), (0.24, 0.56), (0.38, 0.22),
+               (0.58, 0.80), (0.72, 0.46), (0.92, 0.46)]
+        for i in range(len(pts) - 1):
+            p.drawLine(QPointF(s * pts[i][0], s * pts[i][1]),
+                       QPointF(s * pts[i + 1][0], s * pts[i + 1][1]))
+    else:  # "tune": 三条滑杆
+        for y, x in ((0.27, 0.36), (0.50, 0.66), (0.73, 0.44)):
+            p.drawLine(QPointF(s * 0.10, s * y), QPointF(s * 0.90, s * y))
+            p.setBrush(QColor("#ffffff"))
+            p.drawEllipse(QPointF(s * x, s * y), s * 0.09, s * 0.09)
+    p.end()
+    return QIcon(pm)
+
+
+class IconRail(QFrame):
+    """窗口最左侧的窄导航条: 图标在上、小字在下, 竖直排列, 互斥选中.
+
+    它占独立一列 (宽 64), 页面内容仍在 LeftPanel 里, 由 changed 信号驱动切页.
+    """
+
+    changed = Signal(int)
+
+    def __init__(self, items, parent=None):
+        """items: [(文字, 图标类型), ...], 图标类型目前支持 "wave" / "tune"."""
+        super().__init__(parent)
+        self.setObjectName("Rail")
+        self.setFixedWidth(74)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(6, 6, 6, 6)
+        v.setSpacing(4)
+
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self._buttons = []
+        self._icons = []
+
+        for i, (label, kind) in enumerate(items):
+            b = QToolButton()
+            b.setObjectName("RailItem")
+            b.setText(label)
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            b.setIconSize(QSize(20, 20))
+            b.setFixedHeight(56)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            normal = _nav_icon(kind, theme.FG_DIM)
+            active = _nav_icon(kind, theme.ACCENT)
+            b.setIcon(normal)
+            b.setToolTip(label)
+            self.group.addButton(b, i)
+            v.addWidget(b)
+            self._buttons.append(b)
+            self._icons.append((normal, active))
+
+        v.addStretch(1)
+        self._buttons[0].setChecked(True)
+        self._buttons[0].setIcon(self._icons[0][1])
+        self.group.idClicked.connect(self._on_click)
+
+    def _on_click(self, index):
+        for i, b in enumerate(self._buttons):
+            b.setIcon(self._icons[i][1 if i == index else 0])
+        self.changed.emit(index)
+
+    def set_index(self, index):
+        """选中某一项并发出 changed."""
+        if 0 <= index < len(self._buttons):
+            self._buttons[index].click()
 
 
 class TitleBar(QFrame):
@@ -380,6 +464,21 @@ class LeftPanel(QWidget):
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(8)
 
+        # ---- 两个页面, 由窗口最左侧的 IconRail 驱动切页 ----
+        self.pages = QStackedWidget()
+        lay.addWidget(self.pages, 1)
+
+        page_wave = QWidget()
+        wl = QVBoxLayout(page_wave)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.setSpacing(8)
+        page_cfg = QWidget()
+        cl = QVBoxLayout(page_cfg)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(8)
+        self.pages.addWidget(page_wave)
+        self.pages.addWidget(page_cfg)
+
         # ---- 连接设备 ----
         cf, cv = card("连接设备")
         row = QHBoxLayout()
@@ -404,7 +503,7 @@ class LeftPanel(QWidget):
         row.addWidget(self.btn_connect)
         row.addWidget(self.btn_disconnect)
         cv.addLayout(row)
-        lay.addWidget(cf)
+        wl.addWidget(cf)
 
         # ---- 驱动器状态 ----
         cf, cv = card("驱动器状态")
@@ -427,7 +526,61 @@ class LeftPanel(QWidget):
             grid.addWidget(cell, r, c)
             self.status_widgets[key] = d
         cv.addLayout(grid)
-        lay.addWidget(cf)
+        wl.addWidget(cf)
+        wl.addStretch(1)
+
+        # ---- 无感参数模式（默认手动填参） ----
+        cf, cv = card("无感参数模式")
+        self.cmb_param_mode = QComboBox()
+        self.cmb_param_mode.addItem("手动填写参数（免编码器无感）", 1)
+        self.cmb_param_mode.addItem("自动校准（需接编码器 0x27）", 0)
+        self.cmb_param_mode.setCurrentIndex(0)
+        self.cmb_param_mode.setToolTip(
+            "手动填写参数模式：不接编码器，手动填写极对数/R/L/磁链即可跑 NFO 无感；\n"
+            "自动校准模式：需接入编码器并点击工具栏「校准」(0x27)，跑完后自动使用校准值。"
+        )
+        cv.addWidget(self.cmb_param_mode)
+        self.lbl_param_hint = QLabel("")
+        self.lbl_param_hint.setObjectName("Dim")
+        self.lbl_param_hint.setWordWrap(True)
+        cv.addWidget(self.lbl_param_hint)
+
+        self.manual_motor_box = QWidget()
+        mv = QVBoxLayout(self.manual_motor_box)
+        mv.setContentsMargins(0, 2, 0, 0)
+        mv.setSpacing(6)
+        self.motor_steppers = {}
+        motor_params = [
+            ("pole_pairs", "极对数", _FW.get_float("pole_pairs", 14.0) or 14.0, 1.0, 40.0, 1.0, 0,
+             "电机极对数（如 5210/4310 为 14，2312 为 7）"),
+            ("phase_r", "相电阻 Ω", _FW.get_float("phase_resistance", 0.030) or 0.030, 0.001, 100.0, 0.005, 4,
+             "单相定子电阻 R (Ω)"),
+            ("phase_l_uh", "相电感 µH", (_FW.get_float("phase_inductance", 9.0e-6) or 9.0e-6) * 1e6, 0.1, 50000.0, 1.0, 2,
+             "单相定子电感 L (µH，1 mH = 1000 µH)"),
+            ("flux_mwb", "磁链 mWb", (_FW.get_float("flux_linkage", 0.00065) or 0.00065) * 1e3, 0.001, 500.0, 0.01, 3,
+             "永磁体磁链 ψf (mWb) = 示波器滑行法 Ke(V_peak/Hz) / 2π × 1000"),
+            ("vel_lim", "速度限值rps", _FW.get_float("velocity_limit", 40.0) or 40.0, 1.0, 200.0, 1.0, 1,
+             "机械转速上限 (rps，1 rps = 60 rpm)"),
+            ("manual_clim", "电流限制 A", 8.0, 0.5, 14.4, 0.5, 2,
+             "dq 电流指令限幅 (A)，须 ≤ 相过流 × 0.9；5210 典型 8 A，4310 云台 1.5 A"),
+            ("manual_phase_oc", "相过流 A", 12.0, 0.6, 16.0, 0.5, 1,
+             "硬件相过流保护阈值 (A)，无感预定位/强拖默认 3~5 A，4310 默认 2 A 会立即过流"),
+            ("manual_vel_kp", "速度Kp", 0.66, 0.001, 100.0, 0.05, 3,
+             "速度环比例增益（5210 典型 0.66；4310 默认 0.17 在 I-f 接管 NFO 时偏弱会掉速失锁）"),
+            ("manual_vel_ki", "速度Ki", 20.8, 0.001, 200.0, 0.5, 2,
+             "速度环积分增益（5210 典型 20.8；4310 默认 5.3 在 I-f 接管瞬间来不及补足转矩）"),
+        ]
+        for key, label, default, lo, hi, step, dec, tip in motor_params:
+            s = Stepper(label, default, lo, hi, step, dec)
+            s.setToolTip(tip)
+            self.motor_steppers[key] = s
+            mv.addWidget(s)
+        self.btn_apply_manual = QPushButton("写入手动参数到驱动器")
+        self.btn_apply_manual.setToolTip("在失能状态下将上述手动电机参数及模式写入驱动器，并自动重算电流环 Kp/Ki")
+        mv.addWidget(self.btn_apply_manual)
+        cv.addWidget(self.manual_motor_box)
+        cl.addWidget(cf)
+        self.update_param_mode_ui()
 
         # ---- 驱动器参数 ----
         cf, cv = card("驱动器参数")
@@ -435,7 +588,7 @@ class LeftPanel(QWidget):
         params = [
             ("curkp", "电流环Kp", _FW.get_float("current_kp", 0.0), 0.0, 100000.0, 0.001, 3),
             ("curki", "电流环Ki", _FW.get_float("current_ki", 0.0), 0.0, 10000000.0, 0.001, 3),
-            ("curbw", "电流带宽Hz", _FW.get_float("current_ctrl_bw", 1000.0), 0.0, 5000.0, 0.001, 3),
+            ("curbw", "电流带宽Hz", _FW.get_float("current_ctrl_bw", 300.0), 0.0, 5000.0, 0.001, 3),
             ("velkp", "速度环Kp", _FW.get_float("vel_p_gain", 0.10), 0.0, 100.0, 0.001, 3),
             ("velki", "速度环Ki", _FW.get_float("vel_i_gain", 0.01), 0.0, 100.0, 0.001, 3),
             ("poskp", "位置环Kp", _FW.get_float("pos_p_gain", 30.0), 0.0, 1000.0, 0.001, 3),
@@ -447,7 +600,7 @@ class LeftPanel(QWidget):
         self.btn_read = QPushButton("从设备读取参数")
         self.btn_read.setToolTip("发送读取命令, 用设备当前参数回填各输入框")
         cv.addWidget(self.btn_read)
-        lay.addWidget(cf)
+        cl.addWidget(cf)
 
         # ---- 保护阈值 ----
         cf, cv = card("保护阈值")
@@ -465,20 +618,57 @@ class LeftPanel(QWidget):
             s.setToolTip(help_text)
             self.steppers[key] = s
             cv.addWidget(s)
+        cl.addWidget(cf)
+
+        # ---- 参数写入 (作用于全部参数, 不只是阈值) ----
+        cf, cv = card("参数写入")
         self.btn_save = QPushButton("保存到 Flash (3F)")
+        self.btn_save.setToolTip("把当前全部参数写入设备 Flash, 掉电保存")
         cv.addWidget(self.btn_save)
         self.btn_reset = QPushButton("恢复默认参数 (3B)")
         self.btn_reset.setObjectName("Danger")
         self.btn_reset.setToolTip("恢复固件出厂默认参数, 会清掉校准 (需重新校准)")
         cv.addWidget(self.btn_reset)
-        lay.addWidget(cf)
-
-        lay.addStretch(1)
+        cl.addWidget(cf)
+        cl.addStretch(1)
 
         hint = QLabel("滚轮=时间缩放 · Ctrl/Shift+滚轮=幅值\n拖动=平移 · 双击绘图区=自动量程\n总览: 拖动=定位 · 双击=返回正常波形")
         hint.setObjectName("Dim")
         hint.setStyleSheet("color:%s;background:transparent;" % theme.FG_FAINT)
-        lay.addWidget(hint)
+        wl.addWidget(hint)
+
+    def set_page(self, index):
+        """切页: 0 = 波形控制, 1 = 参数配置."""
+        if 0 <= index < self.pages.count():
+            self.pages.setCurrentIndex(index)
+
+    def current_param_mode(self):
+        data = self.cmb_param_mode.currentData()
+        return 1 if data is None else int(data)
+
+    def set_param_mode(self, mode):
+        target = 1 if int(mode) == 1 else 0
+        idx = self.cmb_param_mode.findData(target)
+        if idx >= 0 and idx != self.cmb_param_mode.currentIndex():
+            blocked = self.cmb_param_mode.blockSignals(True)
+            self.cmb_param_mode.setCurrentIndex(idx)
+            self.cmb_param_mode.blockSignals(blocked)
+        self.update_param_mode_ui()
+
+    def update_param_mode_ui(self):
+        manual = self.current_param_mode() == 1
+        self.manual_motor_box.setEnabled(manual)
+        if manual:
+            self.lbl_param_hint.setText(
+                "当前：手动填参模式（默认）—— 填写极对数/R/L/磁链后点下方按钮写入，即可免编码器启动 NFO。"
+            )
+        else:
+            self.lbl_param_hint.setText(
+                "当前：自动校准模式 —— 需连接编码器，点击工具栏「校准」(0x27) 完成后即可运行有感或无感。"
+            )
+
+    # 兼容旧调用名
+    show_page = set_page
 
     def populate_ports(self, infos):
         """填充串口下拉 (USB 优先, 蓝牙最后), 默认选第一个 USB."""
@@ -521,12 +711,15 @@ class LeftPanel(QWidget):
         return self.cmb_port.currentData() or self.cmb_port.currentText().split("  ·  ")[0].strip()
 
     def stepper_cfg(self):
-        return {k: {"min": s.lo, "max": s.hi, "step": s.step} for k, s in self.steppers.items()}
+        cfg = {k: {"min": s.lo, "max": s.hi, "step": s.step} for k, s in self.steppers.items()}
+        for k, s in self.motor_steppers.items():
+            cfg[k] = {"min": s.lo, "max": s.hi, "step": s.step, "val": s.value()}
+        return cfg
 
     def apply_stepper_cfg(self, cfg):
         if not isinstance(cfg, dict):
             return
-        for k, s in self.steppers.items():
+        for k, s in list(self.steppers.items()) + list(self.motor_steppers.items()):
             d = cfg.get(k)
             if not isinstance(d, dict):
                 continue
@@ -536,6 +729,11 @@ class LeftPanel(QWidget):
                 continue
             if mx > mn and st > 0:
                 s.set_range(mn, mx, st)
+            if k in self.motor_steppers and "val" in d:
+                try:
+                    s.set_value(float(d["val"]))
+                except (TypeError, ValueError):
+                    pass
 
 
 class RightDataPanel(QWidget):
@@ -546,6 +744,8 @@ class RightDataPanel(QWidget):
         self.model = model
         self.store = store
         self.stat_mode = False
+        self._last_values_at = 0.0
+        self._row_txt = [""] * NCH
         self.setFixedWidth(300)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
@@ -647,7 +847,13 @@ class RightDataPanel(QWidget):
         self.stat_mode = bool(on)
         self.update()
 
-    def update_values(self, vals):
+    def update_values(self, vals, force=False):
+        # 30 Hz 刷新 30 个 QLabel 纯属浪费: 人眼读不出差别, 但 setText 会触发重排.
+        # 限到 ~12 Hz, 并且文本没变就不 setText (省掉无效的布局刷新).
+        now = monotonic()
+        if not force and now - self._last_values_at < 0.08:
+            return
+        self._last_values_at = now
         power = None
         stat = self.stat_mode and self.store is not None
         for i in range(NCH):
@@ -656,25 +862,31 @@ class RightDataPanel(QWidget):
             if stat:
                 st = self.store.stats(i)
                 if st is None:
-                    self.rows[i].setText("-")
+                    txt = "-"
                 else:
                     g, o = self.model.gain[i], self.model.off[i]
                     lo, hi = st[0], st[1]
                     if g < 0:
                         lo, hi = hi, lo
-                    self.rows[i].setText("%s/%s/%s" % (num(lo * g + o, 3),
-                                                       num(hi * g + o, 3),
-                                                       num(st[2] * g + o, 3)))
+                    txt = "%s/%s/%s" % (num(lo * g + o, 3),
+                                        num(hi * g + o, 3),
+                                        num(st[2] * g + o, 3))
+                if txt != self._row_txt[i]:
+                    self.rows[i].setText(txt)
+                    self._row_txt[i] = txt
                 continue
             if v is None:
-                self.rows[i].setText("-")
+                txt = "-"
             elif sname.startswith("fault"):
                 mask = int(round(v))
-                self.rows[i].setText("/".join(fault_texts(mask)) if mask else "无")
+                txt = "/".join(fault_texts(mask)) if mask else "无"
             elif sname.startswith("sat"):
-                self.rows[i].setText("1" if v > 0.5 else "0")
+                txt = "1" if v > 0.5 else "0"
             else:
-                self.rows[i].setText(num(v))
+                txt = num(v)
+            if txt != self._row_txt[i]:
+                self.rows[i].setText(txt)
+                self._row_txt[i] = txt
             if sname.startswith("Vbus"):
                 power = v
             elif sname.startswith("Ibus") and power is not None:

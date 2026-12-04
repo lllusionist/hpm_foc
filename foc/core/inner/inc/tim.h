@@ -20,7 +20,7 @@
 /* 软件死区保持 0: FD6288 自带 100ns 互锁, MOSFET td(off)+tf ≈ 27ns,
  * 100ns 足够防直通 (再加只会增大死区误差). 死区电压误差由
  * foc_deadtime_comp() 按有效死区 100ns 补偿, 频率变更时自动缩放. */
-#define PWM_DEAD_TIME_NS (0U) /* 死区(ns): 0=完全依靠 FD6288 自带的 100ns */
+#define PWM_DEAD_TIME_NS (20U) /* 死区(ns): 0=完全依靠 FD6288 自带的 100ns */
 #define PWM_MIN_ON_NS (1000U) /* 最小导通脉宽(ns) */
 
 void pwm_init(void);

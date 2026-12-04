@@ -4,6 +4,7 @@ import json
 import math
 import os
 import time
+from typing import NamedTuple, Optional
 
 from PySide6.QtCore import Qt, QTimer, QPoint, QUrl, QStandardPaths
 from PySide6.QtGui import QDesktopServices, QGuiApplication
@@ -20,7 +21,8 @@ from .buffers import DataStore
 from .protocol import CMD, FLOAT32_MAX, HEARTBEAT_INTERVAL_MS, MODES
 from .serial_io import SerialIO, HAVE_SERIAL
 from .plot import PlotWidget, OverviewWidget
-from .panels import TitleBar, LeftPanel, RightDataPanel, StatusBarWidget, ChannelDialog, num, TargetSlider
+from .panels import (TitleBar, LeftPanel, RightDataPanel, StatusBarWidget,
+                     ChannelDialog, IconRail, num, TargetSlider)
 from .recorder import Recorder, write_csv, default_dir, make_filename
 from .test_workflow import NfoTestDialog
 
@@ -50,6 +52,13 @@ TARGET_DEFS = {
     2: ("目标角度 (rad)",  "position", -3.14159, 3.14159, 0.001),   # 单圈角度, 0 居中
     3: ("目标角度 (rad)",  "position", -3.14159, 3.14159, 0.001),
 }
+
+
+class NfoStartRequest(NamedTuple):
+    requested_at: float
+    target: float
+    if_current: Optional[float]
+    confirming: bool
 
 
 class MainWindow(QWidget):
@@ -112,6 +121,7 @@ class MainWindow(QWidget):
         self._wire()
         self._set_conn_ui(False)
         self.left.apply_stepper_cfg(self.cfg.get("steppers") or {})
+        self.left.set_param_mode(self.cfg.get("param_mode", 1))
         self._update_target_defs()
         self._apply_saved_view()
 
@@ -160,6 +170,12 @@ class MainWindow(QWidget):
         left_scroll.setFrameShape(QFrame.NoFrame)
         left_scroll.setWidget(self.left)
         left_scroll.setFixedWidth(318)
+
+        # 最左侧导航条: 波形控制 / 参数配置, 驱动 LeftPanel 的两个页面
+        self.rail = IconRail([("波形控制", "wave"), ("参数配置", "tune")])
+        self.rail.changed.connect(self.left.set_page)
+
+        body.addWidget(self.rail)
         body.addWidget(left_scroll)
         body.addWidget(self._build_center(), 1)
         self.right = RightDataPanel(self.model, self.store)
@@ -351,15 +367,29 @@ class MainWindow(QWidget):
             "color:%s;background:#ffffff;border:1px solid #ccd2db;border-radius:6px;"
             "QToolButton:hover{background:#f1f4f9;}" % theme.ACCENT)
         row2.addWidget(self.btn_send_target)
+        v.addLayout(row2)
+
+        self.nfo_controls = QWidget()
+        nfo_row = QHBoxLayout(self.nfo_controls)
+        nfo_row.setContentsMargins(0, 0, 0, 0)
+        nfo_row.setSpacing(10)
         self.cb_nfo_if = QCheckBox("I/f + NFO")
         self.cb_nfo_if.setToolTip(
             "勾选后，先由 I/f 升到接管转速，再切换到 NFO。\n"
-            "不勾选时，预定位后直接由 NFO 起转。")
-        row2.addWidget(self.cb_nfo_if)
+            "不勾选时先尝试 NFO 直启，锁相失败可自动限流助启动一次。")
+        nfo_row.addWidget(self.cb_nfo_if)
+        self.lbl_if_current = QLabel("强拖电流 (A)")
+        self.ent_if_current = QLineEdit()
+        self.ent_if_current.setFixedWidth(66)
+        self.ent_if_current.setAlignment(Qt.AlignCenter)
+        self.lbl_if_current.setBuddy(self.ent_if_current)
+        nfo_row.addWidget(self.lbl_if_current)
+        nfo_row.addWidget(self.ent_if_current)
         self.lbl_nfo_state = QLabel()
         self.lbl_nfo_state.setToolTip("闭环时显示 NFO 估算的机械转速。波形中的「电机转速」来自编码器。")
-        row2.addWidget(self.lbl_nfo_state)
-        v.addLayout(row2)
+        nfo_row.addWidget(self.lbl_nfo_state)
+        nfo_row.addStretch(1)
+        v.addWidget(self.nfo_controls)
 
         self._apply_target(None)
         return w
@@ -384,6 +414,12 @@ class MainWindow(QWidget):
             s.changed.connect(lambda v, k=key: self._stepper_send(k, v))
             s.sent.connect(lambda v, k=key: self._stepper_send(k, v))
             s.configChanged.connect(self._save_cfg_later)
+        for key, s in self.left.motor_steppers.items():
+            s.changed.connect(lambda v, k=key: self._motor_stepper_send(k, v))
+            s.sent.connect(lambda v, k=key: self._motor_stepper_send(k, v))
+            s.configChanged.connect(self._save_cfg_later)
+        self.left.cmb_param_mode.activated.connect(self._on_param_mode_changed)
+        self.left.btn_apply_manual.clicked.connect(self.apply_manual_params)
 
         self.btn_enable.clicked.connect(self.enable)
         self.btn_disable.clicked.connect(self.disable)
@@ -398,6 +434,7 @@ class MainWindow(QWidget):
         self.btn_freeze.clicked.connect(self.toggle_freeze)
         self.btn_auto.clicked.connect(self.autoscale_all)
         self.btn_send_target.clicked.connect(self._send_target_now)
+        self.cb_nfo_if.toggled.connect(self._refresh_nfo_controls)
         self.sld_target.valueChanged.connect(self._on_target_slider)
         self.sld_target.jumped.connect(self._on_target_jump)
         self.ent_target.returnPressed.connect(self._send_target_now)
@@ -501,6 +538,7 @@ class MainWindow(QWidget):
         self.cb_motor.setCurrentIndex(-1)
         if not on:
             self._cfg_wait_until = 0.0
+            self.ent_if_current.clear()
             self._clear_enable()
             self._clear_mode()
         self._show_fault()
@@ -538,8 +576,150 @@ class MainWindow(QWidget):
         if field is not None:
             if field not in self._device_config or not self._valid_current_setting(val):
                 return
+        manual_key = {
+            "clim": "manual_clim",
+            "phase_oc": "manual_phase_oc",
+            "velkp": "manual_vel_kp",
+            "velki": "manual_vel_ki",
+        }.get(key)
+        if manual_key and manual_key in self.left.motor_steppers:
+            self.left.motor_steppers[manual_key].set_value(val)
         if self.send(CMD[key], val) and field is not None:
             self.request_config()
+
+    def _valid_manual_motor_params(self):
+        ms = self.left.motor_steppers
+        pp = ms["pole_pairs"].value()
+        r = ms["phase_r"].value()
+        l_uh = ms["phase_l_uh"].value()
+        lam_mwb = ms["flux_mwb"].value()
+        vlim = ms["vel_lim"].value()
+        clim = ms["manual_clim"].value()
+        phase_oc = ms["manual_phase_oc"].value()
+        vel_kp = ms["manual_vel_kp"].value()
+        vel_ki = ms["manual_vel_ki"].value()
+        if not (1 <= round(pp) <= 40) or abs(pp - round(pp)) > 1e-4:
+            self.statusbar.flash("极对数须为 1~40 的整数")
+            return None
+        if not all(math.isfinite(x) and x > 0.0 for x in (r, l_uh, lam_mwb, vlim, clim, phase_oc, vel_kp, vel_ki)):
+            self.statusbar.flash("电机参数、限流及速度环参数须全部大于 0")
+            return None
+        if clim > phase_oc * 0.9 + 1e-4:
+            self.statusbar.flash("电流限制须 ≤ 相过流 × 0.9（上限 %.2f A）" % (phase_oc * 0.9))
+            return None
+        return {
+            "pole_pairs": float(int(round(pp))),
+            "phase_r": float(r),
+            "phase_l": float(l_uh * 1e-6),
+            "flux_linkage": float(lam_mwb),
+            "vel_lim": float(vlim),
+            "clim": float(clim),
+            "phase_oc": float(phase_oc),
+            "vel_kp": float(vel_kp),
+            "vel_ki": float(vel_ki),
+        }
+
+    def _motor_stepper_send(self, key, val):
+        if self.left.current_param_mode() != 1:
+            return
+        self._save_cfg_later()
+        if not self.io.is_open() or self.io.link_lost:
+            return
+        if self._enable_requested or self._nfo_busy():
+            self.statusbar.flash("请先失能再修改电机参数")
+            return
+        if not math.isfinite(val) or val <= 0.0:
+            self.statusbar.flash("请输入大于 0 的有效电机参数")
+            return
+        if key in ("manual_clim", "manual_phase_oc"):
+            stepper_key = "clim" if key == "manual_clim" else "phase_oc"
+            field = CURRENT_CONFIG_FIELDS[stepper_key]
+            if field not in self._device_config or not self._valid_current_setting(val):
+                return
+            if (key == "manual_clim"
+                    and val > self.left.motor_steppers["manual_phase_oc"].value() * 0.9 + 1e-4):
+                self.statusbar.flash("电流限制须 ≤ 相过流 × 0.9")
+                return
+            self.left.steppers[stepper_key].set_value(val)
+            if self.send(CMD["param_mode"], 1.0) and self.send(CMD[stepper_key], float(val)):
+                self.request_config()
+            return
+        if key in ("manual_vel_kp", "manual_vel_ki"):
+            stepper_key = "velkp" if key == "manual_vel_kp" else "velki"
+            self.left.steppers[stepper_key].set_value(val)
+            if self.send(CMD["param_mode"], 1.0) and self.send(CMD[stepper_key], float(val)):
+                self.request_config()
+            return
+        cmd_map = {
+            "pole_pairs": ("pole_pairs", lambda v: float(int(round(v)))),
+            "phase_r": ("phase_r", float),
+            "phase_l_uh": ("phase_l", lambda v: float(v * 1e-6)),
+            "flux_mwb": ("flux_linkage", float),
+            "vel_lim": ("vel_lim", float),
+        }
+        if key == "pole_pairs" and (not (1 <= round(val) <= 40) or abs(val - round(val)) > 1e-4):
+            self.statusbar.flash("极对数须为 1~40 的整数")
+            return
+        cmd_key, conv = cmd_map[key]
+        if self.send(CMD["param_mode"], 1.0) and self.send(CMD[cmd_key], conv(val)):
+            self.request_config()
+
+    def _on_param_mode_changed(self, _idx):
+        mode = self.left.current_param_mode()
+        if self.io.is_open() and not self.io.link_lost and (self._enable_requested or self._nfo_busy()):
+            self.statusbar.flash("请先失能再切换参数模式")
+            self.left.set_param_mode(0 if mode == 1 else 1)
+            return
+        self.left.update_param_mode_ui()
+        self._save_cfg_later()
+        if self.io.is_open() and not self.io.link_lost:
+            if mode == 1:
+                self.apply_manual_params()
+            elif self.send(CMD["param_mode"], 0.0):
+                self.request_config()
+                self.statusbar.flash("已切到自动校准模式，请接编码器后运行校准 (0x27)")
+
+    def apply_manual_params(self):
+        params = self._valid_manual_motor_params()
+        if params is None:
+            return False
+        self.left.set_param_mode(1)
+        self.left.steppers["phase_oc"].set_value(params["phase_oc"])
+        self.left.steppers["clim"].set_value(params["clim"])
+        self.left.steppers["velkp"].set_value(params["vel_kp"])
+        self.left.steppers["velki"].set_value(params["vel_ki"])
+        self._save_cfg_later()
+        if not self.io.is_open() or self.io.link_lost:
+            self.statusbar.flash("串口未连接；参数已保存至本地界面，连接后再写入驱动器")
+            return False
+        if self._enable_requested or self._nfo_busy():
+            self.statusbar.flash("请先失能再写入电机参数")
+            return False
+        seq = [
+            (CMD["param_mode"], 1.0),
+            (CMD["pole_pairs"], params["pole_pairs"]),
+            (CMD["phase_r"], params["phase_r"]),
+            (CMD["phase_l"], params["phase_l"]),
+            (CMD["flux_linkage"], params["flux_linkage"]),
+            (CMD["vel_lim"], params["vel_lim"]),
+            (CMD["curbw"], self.left.steppers["curbw"].value()),
+            (CMD["velkp"], params["vel_kp"]),
+            (CMD["velki"], params["vel_ki"]),
+        ]
+        if "PHASEOC" in self._device_config:
+            seq.append((CMD["phase_oc"], params["phase_oc"]))
+        if "IBUSOC" in self._device_config and self.left.steppers["ibus_oc"].value() < params["clim"]:
+            ibus_oc = min(16.0, max(params["clim"], params["phase_oc"]))
+            self.left.steppers["ibus_oc"].set_value(ibus_oc)
+            seq.append((CMD["ibus_oc"], ibus_oc))
+        if "CLIM" in self._device_config:
+            seq.append((CMD["clim"], params["clim"]))
+        for cid, v in seq:
+            if not self.send(cid, v):
+                return False
+        self.request_config()
+        self.statusbar.flash("手动电机参数及限流/过流阈值已下发（调试满意后可点「保存到 Flash (3F)」）")
+        return True
 
     def _valid_current_setting(self, value):
         if 0 < value <= FLOAT32_MAX:
@@ -565,8 +745,36 @@ class MainWindow(QWidget):
         if not self.io.is_open():
             return
         # 先把界面当前参数全部下发, 再保存, 确保 Flash 与界面一致。
+        # 若支持双模式 (PMODE), 先按当前模式同步参数模式和电机本体参数, 再算带宽/PI。
         # 电流带宽会按 R/L 重算 Kp/Ki, 所以先发带宽, 再发电流环 Kp/Ki(手动值优先)。
         # 先写相过流阈值，让下发的电流限制按新阈值计算。
+        if "PMODE" in self._device_config:
+            mode = self.left.current_param_mode()
+            if mode == 1:
+                params = self._valid_manual_motor_params()
+                if params is None:
+                    return
+                self.left.steppers["phase_oc"].set_value(params["phase_oc"])
+                self.left.steppers["clim"].set_value(params["clim"])
+                self.left.steppers["velkp"].set_value(params["vel_kp"])
+                self.left.steppers["velki"].set_value(params["vel_ki"])
+                if "IBUSOC" in self._device_config and self.left.steppers["ibus_oc"].value() < params["clim"]:
+                    self.left.steppers["ibus_oc"].set_value(
+                        min(16.0, max(params["clim"], params["phase_oc"]))
+                    )
+                for cid, val in (
+                    (CMD["param_mode"], 1.0),
+                    (CMD["pole_pairs"], params["pole_pairs"]),
+                    (CMD["phase_r"], params["phase_r"]),
+                    (CMD["phase_l"], params["phase_l"]),
+                    (CMD["flux_linkage"], params["flux_linkage"]),
+                    (CMD["vel_lim"], params["vel_lim"]),
+                ):
+                    if not self.send(cid, val):
+                        return
+            else:
+                if not self.send(CMD["param_mode"], 0.0):
+                    return
         values = {
             key: stepper.value() for key, stepper in self.left.steppers.items()
             if key not in CURRENT_CONFIG_FIELDS or CURRENT_CONFIG_FIELDS[key] in self._device_config
@@ -620,9 +828,29 @@ class MainWindow(QWidget):
             self.left.steppers[key].setEnabled(
                 connected and not parallel_running and field in self._device_config
             )
+        self.left.cmb_param_mode.setEnabled(not parallel_running and not busy and not self._enable_requested)
+        self.left.btn_apply_manual.setEnabled(
+            not parallel_running and not busy and not self._enable_requested
+            and self.left.current_param_mode() == 1
+        )
         self.btn_nfo_test.setEnabled(connected and not self.demo and not busy)
         self.cb_nfo_if.setEnabled(connected and not self.demo and not parallel_running
                                   and not busy and self._nfo_stage == 0)
+        cfg = self._device_config
+        show_if_current = self._mode in NFO_OP_MODES and self.cb_nfo_if.isChecked()
+        can_set_if_current = "IFCUR" in cfg and "IFHOLD" in cfg
+        self.lbl_if_current.setVisible(show_if_current)
+        self.ent_if_current.setVisible(show_if_current)
+        self.ent_if_current.setEnabled(
+            connected and not self.demo and not parallel_running and can_set_if_current
+            and self._nfo_stage == 0 and self._nfo_start_request is None
+            and not self._nfo_start_until
+        )
+        self.ent_if_current.setPlaceholderText(num(cfg["IFCUR"], 3) if can_set_if_current else "板载值")
+        self.ent_if_current.setToolTip(
+            "单位 A。启动前应用，留空使用驱动器当前值。" if can_set_if_current
+            else "更新固件后可在此设置强拖电流。"
+        )
         if not parallel_running:
             for idx, button in enumerate(self.mode_buttons):
                 button.setEnabled(not busy and (idx not in NFO_OP_MODES or not self._enable_requested))
@@ -630,9 +858,9 @@ class MainWindow(QWidget):
             self.cb_motor.setEnabled(not busy)
             for button in (self.btn_anticog, self.btn_anticog_sweep, self.btn_zero):
                 button.setEnabled(connected and not busy)
-        self.lbl_nfo_state.setVisible(self._mode in NFO_OP_MODES or self._nfo_stage in NFO_STAGES)
+        self.nfo_controls.setVisible(self._mode in NFO_OP_MODES or self._nfo_stage in NFO_STAGES)
         if self._nfo_start_request is not None:
-            label = "正在读取状态"
+            label = "正在确认强拖电流" if self._nfo_start_request.confirming else "正在读取状态"
         elif self._nfo_start_until:
             label = "等待无感启动"
         else:
@@ -654,9 +882,32 @@ class MainWindow(QWidget):
                 and speed * cfg["PP"] >= 10.0)
 
     def _start_nfo(self, target):
+        text = self.ent_if_current.text().strip() if self.cb_nfo_if.isChecked() else ""
+        try:
+            if_current = float(text) if text else None
+        except ValueError:
+            self.statusbar.flash("请输入有效的 I/f 强拖电流 (A)")
+            return
+        if if_current is not None and (not math.isfinite(if_current) or if_current <= 0.0):
+            self.statusbar.flash("I/f 强拖电流须为正数，单位 A")
+            return
+        self._request_nfo_start(target, if_current)
+
+    def _request_nfo_start(self, target, if_current, *, confirming=False):
+        requested_at = time.monotonic()
         if self.send(CMD["getcfg"]) and self.send(CMD["get_status"]):
-            self._nfo_start_request = (time.monotonic(), target)
+            self._nfo_start_request = NfoStartRequest(requested_at, target, if_current, confirming)
             self._show_fault()
+            return True
+        return False
+
+    @staticmethod
+    def _nfo_params_ready(cfg):
+        if cfg.get("PP", 0) < 1 or cfg.get("VLIM", 0) <= 0:
+            return False
+        if any(cfg.get(key, 0) <= 0 for key in ("R", "L", "LAM")):
+            return False
+        return cfg.get("CAL") == 1 or cfg.get("PMODE") == 1
 
     def _progress_nfo_start(self):
         now = time.monotonic()
@@ -665,7 +916,7 @@ class MainWindow(QWidget):
                 self.statusbar.flash("未收到无感启动确认，已请求失能")
         if self._nfo_start_request is None:
             return
-        requested_at, target = self._nfo_start_request
+        requested_at, target, if_current, confirming = self._nfo_start_request
         cfg, status = self._device_config, self._device_status
         use_if = self.cb_nfo_if.isChecked()
         if now - requested_at >= NFO_REPLY_TIMEOUT:
@@ -675,8 +926,11 @@ class MainWindow(QWidget):
         elif (status["armed"] or status["on"] or status["errors"]
               or self._last_fault not in (None, 0) or self._nfo_stage != 0):
             error = "驱动器有故障或仍在运行，请先失能并处理故障"
-        elif cfg.get("CAL") != 1 or any(cfg.get(key, 0) <= 0 for key in ("R", "L", "LAM")):
-            error = "无感启动需要有效的电机标定参数"
+        elif not self._nfo_params_ready(cfg):
+            if self.left.current_param_mode() == 1 and "PMODE" in cfg:
+                error = "手动参数未写入驱动器或无效，请在「参数配置」页点击「写入手动参数到驱动器」"
+            else:
+                error = "无感启动需要有效的电机标定参数"
         elif self._mode == NFO_CURRENT_MODE and cfg.get("NFOI") != 1:
             error = "设备固件需要更新才可使用 NFO 电流模式"
         elif use_if and cfg.get("IFHZ", 0) <= 0:
@@ -690,8 +944,26 @@ class MainWindow(QWidget):
                 error = "目标速度幅值须在 NFO 有效门限与固件限速之间"
         elif use_if and cfg["IFHZ"] > cfg["VLIM"] * cfg["PP"]:
             error = "固件限速低于 I/f 接管转速，已取消启动"
+        elif use_if and if_current is not None:
+            minimum, maximum = cfg.get("IFHOLD", 0.0), cfg.get("CLIM", 0.0)
+            reported = cfg.get("IFCUR")
+            if reported is None or minimum <= 0.0:
+                error = "设备固件需要更新才可设置 I/f 强拖电流"
+            elif not minimum <= if_current <= maximum:
+                error = f"I/f 强拖电流须在接管电流 {minimum:g} A 与限流 {maximum:g} A 之间"
+            elif math.isclose(reported, if_current, rel_tol=1e-7):
+                error = None
+            elif confirming:
+                error = f"驱动器回读强拖电流为 {reported:g} A，与给定不符，已取消启动"
+            elif (self.send(CMD["sensorless_if_current"], if_current)
+                  and self._request_nfo_start(target, if_current, confirming=True)):
+                return
+            else:
+                error = "I/f 强拖电流发送失败，已取消启动"
         else:
             error = None
+
+        if error is None:
             start_cmd = CMD["sensorless_start_if" if use_if else "sensorless_start"]
             if self.send(CMD["set_anticog"], 0.0):
                 blocked = self.cb_anticog.blockSignals(True)
@@ -777,7 +1049,6 @@ class MainWindow(QWidget):
             return
         self._device_config = kv
         self._device_config_at = time.monotonic()
-        self._refresh_nfo_controls()
         if self._motor_req is None or "PROF" in kv:
             self._cfg_wait_until = 0.0
         mapping = {"CURKP": "curkp", "CURKI": "curki", "CURBW": "curbw",
@@ -795,9 +1066,43 @@ class MainWindow(QWidget):
             self._vel_lim = max(0.001, kv["VLIM"])
         if "CLIM" in kv or "VLIM" in kv:
             self._update_target_defs()
+        if kv.get("PMODE", 0) > 0.5:
+            self.left.set_param_mode(1)
+        elif "PMODE" in kv and kv.get("CAL", 0) > 0.5:
+            self.left.set_param_mode(0)
+        sync_manual_boxes = (
+            kv.get("PMODE", 0) > 0.5
+            or kv.get("CAL", 0) > 0.5
+            or self.left.current_param_mode() == 0
+        )
+        if sync_manual_boxes:
+            ms = self.left.motor_steppers
+            if kv.get("PP", 0) >= 1:
+                ms["pole_pairs"].set_value(kv["PP"])
+            if kv.get("R", 0) > 0:
+                ms["phase_r"].set_value(kv["R"])
+            if kv.get("L", 0) > 0:
+                ms["phase_l_uh"].set_value(kv["L"] * 1e6)
+            if kv.get("LAM", 0) > 0:
+                ms["flux_mwb"].set_value(kv["LAM"] * 1e3)
+            if kv.get("VLIM", 0) > 0:
+                ms["vel_lim"].set_value(kv["VLIM"])
+            if kv.get("CLIM", 0) > 0:
+                ms["manual_clim"].set_value(kv["CLIM"])
+            if kv.get("PHASEOC", 0) > 0:
+                ms["manual_phase_oc"].set_value(kv["PHASEOC"])
+            if kv.get("VELKP", 0) > 0:
+                ms["manual_vel_kp"].set_value(kv["VELKP"])
+            if kv.get("VELKI", 0) > 0:
+                ms["manual_vel_ki"].set_value(kv["VELKI"])
+        self._refresh_nfo_controls()
         self._save_cfg_later()
-        # 标定得到的电机参数 / 齿槽表状态 (只在状态栏显示, 不写回输入框)
+        # 标定得到的电机参数 / 齿槽表状态 (只在状态栏显示)
         extra = []
+        if "PMODE" in kv:
+            extra.append("模式=%s" % ("手动无感" if kv["PMODE"] > 0.5 else "自动校准"))
+            if self.left.current_param_mode() == 1 and kv["PMODE"] <= 0.5 and kv.get("CAL", 0) <= 0.5:
+                extra.append("板端尚未写入手动参数，请点「写入手动参数到驱动器」")
         if "R" in kv:
             extra.append("R=%.2fΩ" % kv["R"])
         if "L" in kv:
@@ -1038,6 +1343,9 @@ class MainWindow(QWidget):
 
     def _send_target_value(self, value):
         if self._mode in NFO_OP_MODES:
+            if self._last_fault not in (None, 0):
+                self.statusbar.flash("驱动器有未清除故障，请先点击工具栏「清除故障」")
+                return
             if not self._nfo_enabled:
                 self.statusbar.flash("请先使能 NFO 无感模式")
                 return
@@ -1457,6 +1765,7 @@ class MainWindow(QWidget):
             "fs": self._live_fs,
             "cur_limit": self._cur_lim,
             "vel_limit": self._vel_lim,
+            "param_mode": self.left.current_param_mode(),
             "record_max_sec": self.record_max_sec,
             "split": self.split.sizes(),
             "channels": self.model.to_cfg(),

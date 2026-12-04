@@ -276,6 +276,8 @@ void foc_init(void);
  * 要求: 调用前电机必须处于失能/非 RUN 状态, 由本函数内部拉起。 */
 bool foc_sensorless_start(bool use_if);
 float foc_sensorless_if_handover_hz(void);
+float foc_sensorless_if_current_a(void);
+float foc_sensorless_if_handover_current_a(void);
 /* 最近一次无感启动请求结果: 0=已接受, 1=未初始化, 2=已使能,
  * 3=状态机拒绝启动, 4=模式不支持, 5=RUN 请求拒绝,
  * 6=I-f 给定或限速无效, 10+FSM状态=当前阶段不能启动, -1=尚无请求。 */
@@ -316,6 +318,14 @@ void foc_set_dead_comp_ns(float ns);
 /* 在线设置磁链 λ(Wb): 只在失能时允许, 会复位观测器以重建 λ²/1/λ/径向增益。
  * 调好后再发 0x3F 保存到 Flash。 */
 bool foc_set_flux_linkage(float wb);
+/* 参数来源模式 (0=自动校准, 1=手动填参无感) 及电机本体参数在线设置 (仅失能时允许) */
+bool foc_set_param_mode(int32_t mode);
+bool foc_set_pole_pairs(int32_t pp);
+bool foc_set_phase_resistance(float ohm);
+bool foc_set_phase_inductance(float henry);
+bool foc_set_velocity_limit(float rps);
+bool foc_motor_params_valid(void);
+bool foc_sensorless_params_ready(void);
 /* 在线调整无感参数 (仅在 IDLE 时允许, 运行中修改返回 false).
  * id: 0=预定位电流 1=I-f 电流 2=I-f 起始频率 3=升频速率
  *     4=接管频率 5=接管转速容差 6=超时拍数 7=预定位时间 */

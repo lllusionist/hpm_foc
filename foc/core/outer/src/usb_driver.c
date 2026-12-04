@@ -133,10 +133,10 @@ void USB_parse_frame(const UsbFrame *frame)
 		break;
 
 	/* 无感启动: 内部完成 失能检查 -> 状态机启动 -> NFO 重播种 -> 请求 RUN.
-	 * 失败时 sl_state 保持 0, 上位机可据此判断 (不在这里 printf: 中断上下文). */
+	 * 自动校准模式看 calib_valid; 手动填参无感模式看参数是否合法就绪. */
 	case USB_CMD_SENSORLESS_START:
 	case USB_CMD_SENSORLESS_START_IF:
-		if (!Config.calib_valid) {
+		if (!foc_sensorless_params_ready()) {
 			Controller.enable_refused_pending = true;
 			break;
 		}
@@ -323,6 +323,28 @@ void USB_parse_frame(const UsbFrame *frame)
 	case USB_CMD_ANTICOGGING_SWEEP:
 		anticogging_set_method(1U);
 		foc_request_stage(ANTICOGGING);
+		break;
+
+	case USB_CMD_SET_PARAM_MODE:
+		(void)foc_set_param_mode(value > 0.5f ? PARAM_MODE_MANUAL :
+							PARAM_MODE_AUTO_CALIB);
+		break;
+
+	case USB_CMD_SET_POLE_PAIRS:
+		(void)foc_set_pole_pairs(
+		    (value >= 0.5f && value <= 40.5f) ? (int32_t)(value + 0.5f) : 0);
+		break;
+
+	case USB_CMD_SET_PHASE_RESISTANCE:
+		(void)foc_set_phase_resistance(value);
+		break;
+
+	case USB_CMD_SET_PHASE_INDUCTANCE:
+		(void)foc_set_phase_inductance(value);
+		break;
+
+	case USB_CMD_SET_VELOCITY_LIMIT:
+		(void)foc_set_velocity_limit(value);
 		break;
 
 	default:

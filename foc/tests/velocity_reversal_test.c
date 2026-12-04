@@ -288,6 +288,25 @@ static void check_unlocked_nfo_speed_start(float direction)
 	assert(Controller.vel_setpoint * direction < 8.01f);
 }
 
+static void check_pending_mode_keeps_start_target(tControlMode mode)
+{
+	prepare(1.0f);
+	Config.current_ramp_rate = 200.0f;
+	Controller.ctrl_mode = mode == CONTROL_MODE_CURRENT_RAMP ?
+		CONTROL_MODE_VELOCITY_RAMP : CONTROL_MODE_CURRENT_RAMP;
+	Controller.op_mode_req = mode;
+	Controller.op_mode_pending = true;
+	Controller.input_current_buffer = -3.0f;
+	Controller.input_velocity_buffer = -8.0f;
+
+	CONTROLLER_apply_pending();
+	CONTROLLER_loop();
+	assert(Controller.ctrl_mode == (int)mode);
+	assert(!Controller.op_mode_pending);
+	assert(Controller.input_current == -3.0f);
+	assert(Controller.input_velocity == -8.0f);
+}
+
 int main(void)
 {
 	check_linear_reversal(1.0f);
@@ -306,5 +325,7 @@ int main(void)
 	check_nfo_current_speed_limit(-1.0f);
 	check_unlocked_nfo_speed_start(1.0f);
 	check_unlocked_nfo_speed_start(-1.0f);
+	check_pending_mode_keeps_start_target(CONTROL_MODE_CURRENT_RAMP);
+	check_pending_mode_keeps_start_target(CONTROL_MODE_VELOCITY_RAMP);
 	return 0;
 }

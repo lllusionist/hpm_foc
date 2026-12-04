@@ -125,6 +125,17 @@ float foc_sensorless_if_handover_hz(void)
 	return g_sl_ready ? g_sl.cfg.handover_hz : SL_IF_HANDOVER_DEFAULT_HZ;
 }
 
+float foc_sensorless_if_current_a(void)
+{
+	return g_sl_ready ? g_sl.cfg.if_current_a : SL_IF_CURRENT_DEFAULT_A;
+}
+
+float foc_sensorless_if_handover_current_a(void)
+{
+	return g_sl_ready ? g_sl.cfg.handover_current_a :
+		SL_IF_HANDOVER_CURRENT_DEFAULT_A;
+}
+
 bool foc_sensorless_start(bool use_if)
 {
 	tControlMode mode = Controller.op_mode_pending ?
@@ -155,6 +166,11 @@ bool foc_sensorless_start(bool use_if)
 
 	if (!foc_sensorless_mode_allowed(mode)) {
 		g_sl_start_result = 4;
+		return false;
+	}
+
+	if (!foc_sensorless_params_ready()) {
+		g_sl_start_result = 7;
 		return false;
 	}
 
@@ -217,6 +233,14 @@ int32_t foc_sensorless_start_result(void)
 	return g_sl_start_result;
 }
 
+static void foc_sensorless_reset(void)
+{
+	sl_abort(&g_sl);
+	FOC.sl_state = (float)g_sl.state;
+	FOC.sl_angle_err = 0.0f;
+	FOC.sl_if_hz = 0.0f;
+}
+
 void foc_sensorless_abort(void)
 {
 	if (!g_sl_ready)
@@ -236,10 +260,7 @@ void foc_sensorless_abort(void)
 		FOC.Iq_set = 0.0f;
 	}
 
-	sl_abort(&g_sl);
-	FOC.sl_state = (float)g_sl.state;
-	FOC.sl_angle_err = 0.0f;
-	FOC.sl_if_hz = 0.0f;
+	foc_sensorless_reset();
 
 	/* 主动中止同样要退到 IDLE: 否则 stage 留在 RUN, 下一次
 	 * foc_sensorless_start() 会被 `stage == RUN` 拒绝。
@@ -398,6 +419,80 @@ bool foc_set_flux_linkage(float wb)
 	if (!isfinite(wb) || (wb <= 0.0f) || FOC.is_armed)
 		return false;
 	Config.flux_linkage = wb;
+	foc_nfo_reset();
+	return true;
+}
+
+bool foc_motor_params_valid(void)
+{
+	return (Config.pole_pairs > 0) &&
+	       isfinite(Config.phase_resistance) &&
+	       (Config.phase_resistance > 0.0f) &&
+	       isfinite(Config.phase_inductance) &&
+	       (Config.phase_inductance > 0.0f) &&
+	       isfinite(Config.flux_linkage) &&
+	       (Config.flux_linkage > 0.0f) &&
+	       isfinite(Config.current_limit) &&
+	       (Config.current_limit > 0.0f) &&
+	       isfinite(Config.velocity_limit) &&
+	       (Config.velocity_limit > 0.0f);
+}
+
+bool foc_sensorless_params_ready(void)
+{
+	return Config.calib_valid ||
+	       ((Config.param_mode == PARAM_MODE_MANUAL) &&
+		foc_motor_params_valid());
+}
+
+bool foc_set_param_mode(int32_t mode)
+{
+	if (FOC.is_armed || (foc_get_stage() == CALIBRATION) ||
+	    ((mode != PARAM_MODE_AUTO_CALIB) && (mode != PARAM_MODE_MANUAL)))
+		return false;
+	Config.param_mode = mode;
+	foc_nfo_reset();
+	return true;
+}
+
+bool foc_set_pole_pairs(int32_t pp)
+{
+	if (FOC.is_armed || (foc_get_stage() == CALIBRATION) ||
+	    (pp < 1) || (pp > 40))
+		return false;
+	Config.pole_pairs = pp;
+	foc_nfo_reset();
+	return true;
+}
+
+bool foc_set_phase_resistance(float ohm)
+{
+	if (!isfinite(ohm) || (ohm <= 0.0f) || FOC.is_armed ||
+	    (foc_get_stage() == CALIBRATION))
+		return false;
+	Config.phase_resistance = ohm;
+	FOC_update_current_ctrl_gain(Config.current_ctrl_bw);
+	foc_nfo_reset();
+	return true;
+}
+
+bool foc_set_phase_inductance(float henry)
+{
+	if (!isfinite(henry) || (henry <= 0.0f) || FOC.is_armed ||
+	    (foc_get_stage() == CALIBRATION))
+		return false;
+	Config.phase_inductance = henry;
+	FOC_update_current_ctrl_gain(Config.current_ctrl_bw);
+	foc_nfo_reset();
+	return true;
+}
+
+bool foc_set_velocity_limit(float rps)
+{
+	if (!isfinite(rps) || (rps <= 0.0f) || FOC.is_armed ||
+	    (foc_get_stage() == CALIBRATION))
+		return false;
+	Config.velocity_limit = rps;
 	foc_nfo_reset();
 	return true;
 }
@@ -1182,8 +1277,9 @@ void foc_disarm(void)
 		disable_bldc_pwm_output();
 	FOC.is_armed = false;
 	FOC.statusword.status.armed = 0;
-	/* 失能即退出无感链, 角度源回到编码器 */
-	foc_sensorless_abort();
+	/* 校准关断 PWM 后还要保存结果，由调用方决定何时退出。 */
+	if (g_sl_ready)
+		foc_sensorless_reset();
 	resistance_voltage = 0.0f;
 	if (step_state == 1U)
 		step_state = 0U;
@@ -1262,11 +1358,8 @@ void foc_arm(void)
 static void foc_nfo_observe(float v_alpha, float v_beta, float i_alpha,
 			    float i_beta, float phase, float phase_vel)
 {
-	if (!FOC.is_armed || !Config.calib_valid || Config.pole_pairs <= 0 ||
-	    !isfinite(Config.phase_resistance) || Config.phase_resistance <= 0.0f ||
-	    !isfinite(Config.phase_inductance) || Config.phase_inductance <= 0.0f ||
-	    !isfinite(Config.flux_linkage) || Config.flux_linkage <= 0.0f ||
-	    !isfinite(Config.velocity_limit) || Config.velocity_limit <= 0.0f) {
+	if (!FOC.is_armed || !foc_sensorless_params_ready() ||
+	    !foc_motor_params_valid()) {
 		FOC.nfo_phase = NAN;
 		FOC.nfo_phase_vel = NAN;
 		FOC.nfo_phase_error = NAN;
@@ -1585,6 +1678,34 @@ static void foc_sensorless_current(float id, float iq, float phase,
 		iq *= scale;
 	}
 	foc_current(id, iq, phase, elec_vel);
+}
+
+static void foc_try_start_assist(void)
+{
+	float target, current, limit;
+	bool current_mode;
+
+	if (g_sl.direct_proven || Config.pole_pairs <= 0 ||
+	    !(Config.current_limit > 0.0f) ||
+	    g_sl.cfg.handover_hz > Config.velocity_limit *
+		(float)Config.pole_pairs ||
+	    fabsf(g_nfo_speed_filt) >= M_2PI * g_sl.cfg.handover_hz)
+		return;
+
+	current_mode = Controller.ctrl_mode == CONTROL_MODE_CURRENT_RAMP;
+	target = current_mode ? Controller.input_current :
+		Controller.input_velocity;
+	if (!isfinite(target) || target == 0.0f)
+		return;
+
+	limit = fminf(Config.current_limit, g_sl.cfg.if_current_a);
+	current = g_sl.cfg.align_current_a;
+	if (current_mode)
+		current = fmaxf(current, fabsf(target));
+	current = copysignf(fminf(current, limit), target);
+	/* 低速失去反电势时暂用强制角，仍由原电流环控制 Iq。 */
+	(void)sl_start_assist(&g_sl, FOC.Iq_set, current,
+			      fabsf(Config.current_ramp_rate));
 }
 
 static void foc_if_handover_current(float *id, float *iq)
@@ -1913,6 +2034,9 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 		}
 		sl_step(&g_sl, CURRENT_MEASURE_PERIOD, quality,
 			sl_nfo_phase, sl_nfo_vel);
+		if (g_sl.direct && (g_sl.state == SL_FAILED ||
+				    g_sl.state == SL_ABORTED))
+			foc_try_start_assist();
 
 		if (prev == SL_ALIGN && g_sl.direct && g_sl.state == SL_NFO) {
 			/* 用静止角播种，保留已学习的电压偏置和 PWM 电压历史。 */

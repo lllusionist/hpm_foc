@@ -960,6 +960,7 @@ static void cal_report_step(void)
 
 	Config.cogging_map_valid = 0;
 	Config.calib_valid = true;
+	Config.param_mode = PARAM_MODE_AUTO_CALIB;
 	saved = CONFIG_save_to_flash();
 	cal_request_idle();
 

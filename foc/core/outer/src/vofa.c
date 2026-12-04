@@ -104,23 +104,27 @@ static bool vofa_send_config(void)
 	    "POSKP=%.5g,VELKP=%.5g,VELKI=%.5g,"
 	    "CURBW=%.5g,CURKP=%.5g,CURKI=%.5g,UV=%.5g,OV=%.5g,"
 	    "OP=%ld,INV=%ld,PP=%ld,TW=%.5g,PW=%.5g,VRR=%.5g,CRR=%.5g,"
-	    "PFBW=%.5g,CAL=%ld,R=%.5g,L=%.5g,LAM=%.5g,COG=%ld,"
-	    "PROF=%ld,VSRC=%ld,VERR=%.5g,NFOI=1,IFHZ=%.9g",
+	    "PFBW=%.5g,CAL=%ld,PMODE=%ld,R=%.5g,L=%.5g,LAM=%.5g,COG=%ld,"
+	    "PROF=%ld,VSRC=%ld,VERR=%.5g,NFOI=1,IFHZ=%.9g,"
+	    "IFCUR=%.9g,IFHOLD=%.9g",
 	    (unsigned)FOC.va_raw, (unsigned)FOC.vb_raw, (unsigned)FOC.vc_raw,
 	    FOC.Va_midpoint, FOC.Vb_midpoint, FOC.Vc_midpoint,
 	    Config.current_limit, Config.protect_i_bus_max,
 	    Config.protect_over_current, Config.velocity_limit, Config.pos_p_gain,
 	    Config.vel_p_gain, Config.vel_i_gain, Config.current_ctrl_bw,
 	    Config.current_kp, Config.current_ki, Config.protect_under_voltage,
-	    Config.protect_over_voltage, (long)Config.default_op_mode,
+	    Config.protect_over_voltage, (long)Controller.ctrl_mode,
 	    (long)Config.invert_motor_dir, (long)Config.pole_pairs,
 	    Config.target_velcity_window, Config.target_position_window,
 	    Config.velocity_ramp_rate, Config.current_ramp_rate,
 	    Config.position_filter_bw, (long)Config.calib_valid,
+	    (long)Config.param_mode,
 	    Config.phase_resistance, Config.phase_inductance,
 	    Config.flux_linkage, (long)Config.cogging_map_valid,
 	    (long)Config.motor_profile, (long)FOC.vsrc_measured, FOC.vsrc_err,
-	    (double)foc_sensorless_if_handover_hz());
+	    (double)foc_sensorless_if_handover_hz(),
+	    (double)foc_sensorless_if_current_a(),
+	    (double)foc_sensorless_if_handover_current_a());
 	if (n <= 0 || n >= (int)sizeof(line) - 1)
 		return false;
 	if (foc_read_phase_trip(&trip)) {

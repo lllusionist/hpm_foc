@@ -330,6 +330,16 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("FOC.is_armed", fn)
         self.assertNotIn("foc_disarm();", fn)  # 会经 foc_disarm 递归
 
+    def test_disarm_keeps_calibration_in_its_current_stage(self):
+        disarm = FOC.split("void foc_disarm(void)", 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("foc_sensorless_abort();", disarm)
+        self.assertNotIn("foc_request_stage(", disarm)
+        self.assertIn("foc_sensorless_reset();", disarm)
+        reset = FOC.split("static void foc_sensorless_reset(void)", 1)[1]
+        reset = reset.split("\n}", 1)[0]
+        self.assertIn("sl_abort(&g_sl);", reset)
+        self.assertNotIn("foc_request_stage(", reset)
+
     def test_nfo_loss_detection_uses_quality_after_grace(self):
         """数值有限但观测失效 (磁链越界 / 转速出范围) 也必须能判失锁。"""
         seg = SL[SL.index("case SL_NFO:") :]
@@ -632,6 +642,30 @@ class AdcContractTests(unittest.TestCase):
         self.assertIn("*iq += CLAMP(target - *iq, -step, step);", transfer)
         self.assertRegex(USB, r"case USB_CMD_SL_OPENLOOP:")
         self.assertIn("#define USB_CMD_SL_OPENLOOP", USB_H)
+
+    def test_manual_param_mode_unlocks_sensorless_without_encoder_calib(self):
+        """手动填参模式允许免编码器跑无感, 但有感使能仍必须校验 calib_valid。"""
+        cfg_h = (ROOT / "core/outer/inc/config.h").read_text(encoding="utf-8")
+        self.assertIn("#define PARAM_MODE_AUTO_CALIB 0", cfg_h)
+        self.assertIn("#define PARAM_MODE_MANUAL     1", cfg_h)
+        self.assertIn("int32_t param_mode;", cfg_h)
+
+        # 有感使能 (0x21) 仍必须检查 Config.calib_valid, 防止未对齐编码器飞车
+        enable_branch = USB.split("case USB_CMD_MOTOR_ENABLE:", 1)[1].split("break;", 1)[0]
+        self.assertIn("if (!Config.calib_valid)", enable_branch)
+
+        # 无感启动与观测器使用 foc_sensorless_params_ready()
+        sl_branch = USB.split("case USB_CMD_SENSORLESS_START_IF:", 1)[1].split("break;", 1)[0]
+        self.assertIn("if (!foc_sensorless_params_ready())", sl_branch)
+        self.assertIn("foc_sensorless_params_ready()", FOC)
+        for cmd in ("USB_CMD_SET_PARAM_MODE", "USB_CMD_SET_POLE_PAIRS",
+                    "USB_CMD_SET_PHASE_RESISTANCE", "USB_CMD_SET_PHASE_INDUCTANCE",
+                    "USB_CMD_SET_VELOCITY_LIMIT"):
+            self.assertIn(cmd, USB_H)
+            self.assertIn(cmd, USB)
+        self.assertIn("PMODE=%ld", VOFA)
+        # 自动校准完成后必须切回自动校准模式
+        self.assertIn("Config.param_mode = PARAM_MODE_AUTO_CALIB;", CAL)
 
 
 if __name__ == "__main__":

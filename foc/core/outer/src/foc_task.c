@@ -146,8 +146,6 @@ static void enter_state(tFSMState state)
 		foc_disarm();
 		break;
 	case RUN:
-		CONTROLLER_reset();
-		/* reset 之后补取"使能前下发"的指令, 顺序必须在这里确定下来 */
 		CONTROLLER_apply_pending();
 		/* 每次进入 RUN 都开始计时，包括从未收到心跳的情况。 */
 		taskENTER_CRITICAL();

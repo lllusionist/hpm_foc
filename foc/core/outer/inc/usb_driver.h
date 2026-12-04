@@ -105,6 +105,13 @@
 /* 静态预定位后由 I-f 升频，锁相后切换至 NFO。 */
 #define USB_CMD_SENSORLESS_START_IF 0x72
 
+/* 双模式参数接口 (仅在失能时允许, 调好可用 0x3F 保存到 Flash) */
+#define USB_CMD_SET_PARAM_MODE       0x73 /* float 0=自动校准 1=手动填参无感 */
+#define USB_CMD_SET_POLE_PAIRS       0x74 /* float 极对数整数 (1~20) */
+#define USB_CMD_SET_PHASE_RESISTANCE 0x75 /* float 相电阻 (Ω) */
+#define USB_CMD_SET_PHASE_INDUCTANCE 0x76 /* float 相电感 (H) */
+#define USB_CMD_SET_VELOCITY_LIMIT   0x77 /* float 机械限速 (rps) */
+
 // 电流阶跃测试: 40kHz 采 Iq 后整包回传 "$STEP,..." + 浮点数据
 #define USB_CMD_STEP_TEST 0x60
 #define USB_CMD_STEP_BASE 0x61 // float: 阶跃偏置电流 A (小信号测试用)

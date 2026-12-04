@@ -149,34 +149,22 @@ void CONTROLLER_reset(void)
 	taskEXIT_CRITICAL();
 }
 
+static bool controller_mode_allowed(tControlMode mode)
+{
+	return !foc_sensorless_active() || foc_sensorless_mode_allowed(mode);
+}
+
 int CONTROLLER_set_op_mode(tControlMode mode)
 {
-	/* 模式切换由任务层延后执行, 而用户往往紧接着就下发指令
-	 * (典型顺序: 设模式 -> 给速度 -> 使能)。CONTROLLER_reset() 会清空
-	 * 指令缓冲, 于是"先给速度再使能"拿到的永远是 0 给定 —— 实测无感
-	 * 接管后速度环以给定 0 对实际 7 rps 反向出力, 把电机刹停。
-	 * 缓冲代表"用户最后一次命令", 不属于内部状态, 跨模式切换应保留。 */
-	float vbuf;
-	float ibuf;
-	float pbuf;
-
-	if (foc_sensorless_active() && !foc_sensorless_mode_allowed(mode))
+	if (!controller_mode_allowed(mode))
 		return -1;
 
 	if (mode == CONTROL_MODE_POSITION_PROFILE &&
 	    Controller.ctrl_mode == CONTROL_MODE_POSITION_PROFILE)
 		return 0;
 
-	vbuf = Controller.input_velocity_buffer;
-	ibuf = Controller.input_current_buffer;
-	pbuf = Controller.input_position_buffer;
-
 	Controller.ctrl_mode = mode;
 	CONTROLLER_reset();
-
-	Controller.input_velocity_buffer = vbuf;
-	Controller.input_current_buffer = ibuf;
-	Controller.input_position_buffer = pbuf;
 
 	return 0;
 }
@@ -261,23 +249,25 @@ void CONTROLLER_sync_callback(void)
 	Controller.target_reached = false;
 }
 
-/* 使能瞬间把使能前下发的指令补上.
- * sync_callback 在非 RUN 时直接 return, 只写缓冲; 若之后没有时机取出,
- * "先给速度再使能"这种最自然的用法拿到的就是 0 给定 —— 实测接管后速度环
- * 以给定 0 对实际 7 rps 反向出力, 把电机刹停。位置模式不补取, 避免使能
- * 瞬间朝旧目标运动。
- *
- * 必须由 FSM 在 CONTROLLER_reset() 之后调用: 之前把它放在 CONTROLLER_loop
- * 里按 stage 边沿触发, 与 FSM 的 reset 存在竞争 —— 若 reset 后执行,
- * 刚补上的给定又会被清零 (实测台架仍拿到 0 给定)。 */
+/* 以同一组待生效模式和给定进入 RUN，防止随后换模式时清掉给定。 */
 void CONTROLLER_apply_pending(void)
 {
+	taskENTER_CRITICAL();
+	if (Controller.op_mode_pending) {
+		tControlMode mode = Controller.op_mode_req;
+
+		Controller.op_mode_pending = false;
+		if (controller_mode_allowed(mode))
+			Controller.ctrl_mode = mode;
+	}
+	CONTROLLER_reset();
 	Controller.input_current = Controller.input_current_buffer;
 	Controller.input_velocity = Controller.input_velocity_buffer;
 	if ((Controller.ctrl_mode == CONTROL_MODE_POSITION_FILTER) ||
 	    (Controller.ctrl_mode == CONTROL_MODE_POSITION_PROFILE))
 		Controller.input_position = Controller.input_position_buffer;
 	Controller.target_reached = false;
+	taskEXIT_CRITICAL();
 }
 
 // 5 kHz 外环生成电流给定；电流环在 ADC 中断中执行。

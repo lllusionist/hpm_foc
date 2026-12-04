@@ -590,6 +590,80 @@ static void test_handover_retains_start_current(void)
 	}
 }
 
+static void test_assist_recovers_startup_only(void)
+{
+	for (int direction = -1; direction <= 1; direction += 2) {
+		sl_t sl = make_default();
+		float retained = direction * 2.8f;
+		float boost = direction * 3.0f;
+		float phase;
+
+		assert(sl_start_direct(&sl));
+		assert(!sl_start_assist(&sl, retained, boost, 10.0f));
+		sl_step(&sl, sl.cfg.align_time_s, SL_NFO_INVALID, 0, 0);
+		sl_step(&sl, SL_DIRECT_START_TIMEOUT_S, SL_NFO_INVALID, 0, 0);
+		assert(sl.state == SL_FAILED && sl.status == SL_ERR_NO_LOCK);
+		phase = sl.angle;
+		assert(sl_start_assist(&sl, retained, boost, 10.0f));
+		assert(sl.state == SL_IF_RAMP && sl.status == SL_OK);
+		assert(near(sl.angle, phase) && near(sl_iq_cmd(&sl), retained));
+		assert(!sl_start_assist(&sl, retained, boost, 10.0f));
+		drive_to_handover(&sl);
+		assert(near(sl_iq_cmd(&sl), boost));
+		assert(sl.elec_vel * direction > 0.0f);
+
+		sl_abort(&sl);
+		assert(sl_start_direct(&sl));
+		sl.state = SL_ABORTED;
+		sl.status = SL_ERR_NFO_LOST;
+		assert(!sl_start_assist(&sl, retained, 0.0f, 10.0f));
+		assert(sl_start_assist(&sl, retained, boost, 10.0f));
+		sl_abort(&sl);
+		assert(sl_start_direct(&sl));
+		sl_step(&sl, sl.cfg.align_time_s, SL_NFO_INVALID, 0, 0);
+		phase = sl.angle;
+		for (unsigned i = 0; i < sl.cfg.handover_hold; i++) {
+			phase += direction * 180.0f * DT;
+			sl_step(&sl, DT, SL_NFO_CONFIRMED, phase,
+				direction * 180.0f);
+		}
+		assert(sl.acquired && !sl.direct_proven);
+		for (unsigned i = 0; i < (unsigned)(SL_NFO_GRACE_S / DT) + 1;
+		     i++) {
+			phase += direction * 180.0f * DT;
+			sl_step(&sl, DT, SL_NFO_CONFIRMED, phase,
+				direction * 180.0f);
+		}
+		assert(sl.direct_proven);
+		sl.state = SL_ABORTED;
+		sl.status = SL_ERR_NFO_LOST;
+		assert(!sl_start_assist(&sl, retained, boost, 10.0f));
+	}
+}
+
+static void test_direct_partial_lock_keeps_start_deadline(void)
+{
+	sl_t sl = make_default();
+	const float speed = 180.0f;
+	float phase;
+
+	assert(sl_start_direct(&sl));
+	sl_step(&sl, sl.cfg.align_time_s, SL_NFO_INVALID, 0, 0);
+	phase = sl.angle;
+	for (unsigned i = 0; i < sl.cfg.handover_hold; i++) {
+		phase += speed * DT;
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, phase, speed);
+	}
+	assert(sl.acquired && !sl.direct_proven);
+	while (sl.state == SL_NFO && sl.t_s < SL_DIRECT_START_TIMEOUT_S) {
+		phase += speed * DT;
+		sl_step(&sl, DT, SL_NFO_INVALID, phase, speed);
+		phase += speed * DT;
+		sl_step(&sl, DT, SL_NFO_CONFIRMED, phase, speed);
+	}
+	assert(sl.state == SL_FAILED && sl.status == SL_ERR_NO_LOCK);
+}
+
 /* 显式选择旧降流窗口的调试工具仍可复现对应过程。 */
 static void test_handover_current_tapers(void)
 {
@@ -980,6 +1054,8 @@ int main(void)
 	test_id_blend_decays();
 	test_handover_records_frame_delta();
 	test_handover_retains_start_current();
+	test_assist_recovers_startup_only();
+	test_direct_partial_lock_keeps_start_deadline();
 	test_handover_current_tapers();
 	test_dt_guard();
 	test_idle_outputs_are_safe();

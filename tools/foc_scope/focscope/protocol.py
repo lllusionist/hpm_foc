@@ -15,6 +15,7 @@ CMD = {
     "calib": 0x27, "anticog": 0x28, "heartbeat": 0x29,
     "set_anticog": 0x2A, "set_ff": 0x2B, "anticog_sweep": 0x2E,
     "sensorless_start": 0x30,
+    "sensorless_if_current": 0x33,
     "sensorless_start_if": 0x72,
     "dump_cog": 0x2C, "home": 0x2D, "save": 0x3F, "reset": 0x3B,
     "getcfg": 0x3E,
@@ -24,6 +25,8 @@ CMD = {
     "curbw": 0x58, "motor_profile": 0x5F,
     "uv": 0x56, "ov": 0x57,
     "clim": 0x6B, "ibus_oc": 0x70, "phase_oc": 0x71,
+    "param_mode": 0x73, "pole_pairs": 0x74, "phase_r": 0x75,
+    "phase_l": 0x76, "vel_lim": 0x77, "flux_linkage": 0x69,
     "step": 0x60, "step_base": 0x61,
 }
 

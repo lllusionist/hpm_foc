@@ -182,6 +182,65 @@ class TestNfoMode(unittest.TestCase):
                     call(CMD["getcfg"], None), call(CMD["get_status"], None),
                 ])
 
+    def test_if_current_is_confirmed_before_start_in_both_modes(self):
+        w = self.window
+        cases = ((main_window.NFO_MODE, "velocity", 8.0, self.CONFIG),
+                 (main_window.NFO_CURRENT_MODE, "torque", 2.0, self.CURRENT_CONFIG))
+        for mode, key, target, cfg in cases:
+            with self.subTest(mode=mode):
+                cfg += ",CLIM=4,IFHZ=80,IFCUR=5,IFHOLD=1.5"
+                w.mode_buttons[mode].click()
+                w.cb_nfo_if.setChecked(True)
+                w._apply_device_config(cfg)
+                self.assertFalse(w.ent_if_current.isHidden())
+                self.assertTrue(w.ent_if_current.isEnabled())
+                self.assertEqual(float(w.ent_if_current.placeholderText()), 5.0)
+                self.tx.reset_mock()
+                w.ent_if_current.setText("3.0")
+                self.tx.assert_not_called()
+                w.btn_enable.click()
+                w._send_target_value(target)
+                self.reply(cfg=cfg)
+                self.assertEqual(self.tx.call_args_list, [
+                    call(CMD["getcfg"], None), call(CMD["get_status"], None),
+                    call(CMD["sensorless_if_current"], 3.0),
+                    call(CMD["getcfg"], None), call(CMD["get_status"], None),
+                ])
+                self.assertFalse(w.ent_if_current.isEnabled())
+                self.reply(cfg=cfg.replace("IFCUR=5", "IFCUR=3"))
+                self.assertEqual(self.tx.call_args_list[-3:], [
+                    call(CMD["set_anticog"], 0.0), call(CMD[key], target),
+                    call(CMD["sensorless_start_if"], None),
+                ])
+                w.btn_disable.click()
+                self.feedback(0)
+        self.assertEqual(pack_cmd(CMD["sensorless_if_current"], 3.0),
+                         b"\x33\x00\x00\x40\x40")
+
+    def test_if_current_range_and_unconfirmed_write_prevent_start(self):
+        w = self.window
+        cfg = self.CONFIG + ",CLIM=4,IFHZ=80,IFCUR=4,IFHOLD=1.5"
+        w.mode_buttons[main_window.NFO_MODE].click()
+        w.cb_nfo_if.setChecked(True)
+        w._apply_device_config(cfg)
+        w.btn_enable.click()
+        for text in ("nan", "0", "1.4", "4.1"):
+            with self.subTest(text=text):
+                self.tx.reset_mock()
+                w.ent_if_current.setText(text)
+                self.submit_speed()
+                self.reply(cfg=cfg)
+                self.assertNotIn(CMD["sensorless_if_current"],
+                                 [c.args[0] for c in self.tx.call_args_list])
+                self.assertNotIn(call(CMD["sensorless_start_if"], None),
+                                 self.tx.call_args_list)
+        w.ent_if_current.setText("3")
+        self.submit_speed()
+        self.reply(cfg=cfg)
+        self.reply(cfg=cfg)
+        self.assertIsNone(w._nfo_start_request)
+        self.assertNotIn(call(CMD["sensorless_start_if"], None), self.tx.call_args_list)
+
     def drag_target(self):
         w = self.window
         slider = w.sld_target
@@ -386,6 +445,103 @@ class TestNfoMode(unittest.TestCase):
             self.assertNotIn(CMD[key], [args[0] for args, _ in self.tx.call_args_list])
         self.assertTrue(w.left.steppers["clim"].isEnabled())
         self.assertIn(call(CMD["clim"], 3.5), self.tx.call_args_list)
+
+    def test_host_defaults_to_manual_mode_and_starts_nfo_with_pmode1(self):
+        w = self.window
+        self.assertEqual(w.left.current_param_mode(), 1)
+        self.assertTrue(w.left.manual_motor_box.isEnabled())
+        ms = w.left.motor_steppers
+        ms["pole_pairs"].edit.setText("14")
+        ms["phase_r"].edit.setText("0.025")
+        ms["phase_l_uh"].edit.setText("6.0")
+        ms["flux_mwb"].edit.setText("0.65")
+        ms["vel_lim"].edit.setText("40")
+        self.tx.reset_mock()
+        self.assertTrue(w.apply_manual_params())
+        self.assertIn(call(CMD["param_mode"], 1.0), self.tx.call_args_list)
+        self.assertIn(call(CMD["pole_pairs"], 14.0), self.tx.call_args_list)
+        self.assertIn(call(CMD["phase_r"], 0.025), self.tx.call_args_list)
+        self.assertIn(call(CMD["phase_l"], 6.0e-6), self.tx.call_args_list)
+        self.assertIn(call(CMD["flux_linkage"], 0.65), self.tx.call_args_list)
+        self.assertIn(call(CMD["vel_lim"], 40.0), self.tx.call_args_list)
+
+        manual_cfg = "$FOCFG,CAL=0,PMODE=1,PP=14,R=0.025,L=6e-6,LAM=0.00065,VLIM=40,OP=1,INV=0"
+        w._apply_device_config(manual_cfg)
+        self.assertEqual(w.left.current_param_mode(), 1)
+        self.tx.reset_mock()
+        self.select_and_enable()
+        self.submit_speed()
+        self.reply(cfg=manual_cfg)
+        self.assertEqual(self.tx.call_args_list[-2:], [
+            call(CMD["velocity"], 8.0),
+            call(CMD["sensorless_start"], None),
+        ])
+
+    def test_manual_mode_save_to_flash_writes_motor_params_before_save(self):
+        w = self.window
+        manual_cfg = "$FOCFG,CAL=0,PMODE=1,PP=14,R=0.03,L=9e-6,LAM=0.00065,VLIM=40,OP=1,INV=0"
+        w._apply_device_config(manual_cfg)
+        self.tx.reset_mock()
+        w.save_to_flash()
+        writes = self.tx.call_args_list
+        self.assertLess(writes.index(call(CMD["phase_r"], 0.03)),
+                        writes.index(call(CMD["curbw"], w.left.steppers["curbw"].value())))
+        self.assertIn(call(CMD["param_mode"], 1.0), writes)
+        self.assertEqual(writes[-2:], [call(CMD["save"], None), call(CMD["getcfg"], None)])
+
+    def test_apply_manual_button_clickable_after_open_and_legacy_cfg(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(main_window, "CFG_PATH", Path(folder) / "scope_cfg.json"):
+                offline = main_window.MainWindow()
+                self.addCleanup(offline.close)
+                offline.timer.stop()
+                self.assertEqual(offline.left.current_param_mode(), 1)
+                self.assertTrue(offline.left.manual_motor_box.isEnabledTo(offline))
+                self.assertTrue(offline.left.btn_apply_manual.isEnabled())
+                offline.left.btn_apply_manual.click()
+                offline.statusbar.set_stats(200, 200, 0)
+                self.assertIn("串口未连接", offline.statusbar.lbl_stat.text())
+
+        w = self.window
+        w._apply_device_config(self.CONFIG)
+        self.assertEqual(w.left.current_param_mode(), 1)
+        self.assertTrue(w.left.btn_apply_manual.isEnabled())
+
+    def test_manual_mode_preserves_inputs_on_uncalibrated_boot_and_writes_oc_limits(self):
+        w = self.window
+        ms = w.left.motor_steppers
+        ms["phase_r"].set_value(0.0192)
+        ms["phase_l_uh"].set_value(5.74)
+        ms["flux_mwb"].set_value(0.664)
+        ms["vel_lim"].set_value(40.0)
+        ms["manual_clim"].set_value(8.0)
+        ms["manual_phase_oc"].set_value(12.0)
+        ms["manual_vel_kp"].set_value(0.66)
+        ms["manual_vel_ki"].set_value(20.8)
+
+        boot_cfg = (
+            "$FOCFG,CAL=0,PMODE=0,PP=14,R=8.29,L=0.0034,LAM=0.013024,"
+            "VLIM=30,CLIM=1.5,IBUSOC=1.5,PHASEOC=2,VELKP=0.17,VELKI=5.3,CURBW=300,OP=1,INV=0"
+        )
+        w._apply_device_config(boot_cfg)
+        self.assertEqual(w.left.current_param_mode(), 1)
+        self.assertAlmostEqual(ms["phase_r"].value(), 0.0192, places=4)
+        self.assertAlmostEqual(ms["phase_l_uh"].value(), 5.74, places=2)
+        self.assertAlmostEqual(ms["flux_mwb"].value(), 0.664, places=3)
+        self.assertAlmostEqual(ms["manual_clim"].value(), 8.0, places=2)
+        self.assertAlmostEqual(ms["manual_phase_oc"].value(), 12.0, places=1)
+        self.assertAlmostEqual(ms["manual_vel_kp"].value(), 0.66, places=2)
+        self.assertAlmostEqual(ms["manual_vel_ki"].value(), 20.8, places=1)
+
+        self.tx.reset_mock()
+        self.assertTrue(w.apply_manual_params())
+        writes = self.tx.call_args_list
+        self.assertLess(writes.index(call(CMD["phase_oc"], 12.0)),
+                        writes.index(call(CMD["clim"], 8.0)))
+        self.assertIn(call(CMD["ibus_oc"], 12.0), writes)
+        self.assertIn(call(CMD["phase_r"], 0.0192), writes)
+        self.assertIn(call(CMD["velkp"], 0.66), writes)
+        self.assertIn(call(CMD["velki"], 20.8), writes)
 
 
 if __name__ == "__main__":

@@ -43,6 +43,16 @@ QWidget#MainWindow { background: #e9ecf1; }
 QFrame#Root { background: #e9ecf1; border: 1px solid #d8dce2; border-radius: 8px; }
 QFrame#Card { background: #ffffff; border: 1px solid #d8dce2; border-radius: 8px; }
 QLabel#CardTitle { color: #1f2328; font-size: 13px; font-weight: 600; background: transparent; }
+
+/* 窗口最左侧导航条 (波形控制 / 参数配置) */
+QFrame#Rail { background: #ffffff; border: 1px solid #d8dce2; border-radius: 8px; }
+QToolButton#RailItem {
+    background: transparent; border: 1px solid transparent; border-radius: 6px;
+    color: #5b6470; font-size: 11px; padding: 4px 2px;
+}
+QToolButton#RailItem:hover { background: #eef1f5; color: #1f2328; }
+QToolButton#RailItem:checked { background: #e8f0fd; border: 1px solid #cfe0fb; color: #1a73e8; }
+QToolButton#RailItem:checked:hover { background: #e8f0fd; }
 QLabel#Dim { color: #5b6470; background: transparent; }
 QLabel#Accent { color: #1a73e8; background: transparent; }
 
