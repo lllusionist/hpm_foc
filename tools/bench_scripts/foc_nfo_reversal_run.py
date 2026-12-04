@@ -302,8 +302,9 @@ def set_safe_start_profile(link):
 
 
 def write_waveform(frames, start_time):
-    output_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              "bench_results")
+    output_dir = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "bench_results")
     os.makedirs(output_dir, exist_ok=True)
     path = os.path.join(
         output_dir, "nfo_reversal_%s.csv" % time.strftime("%Y%m%d_%H%M%S"))
@@ -597,8 +598,9 @@ def main():
 
     completed, reason, waveform_path, _ = result
     if args.trace_on_failure and not completed and waveform_path:
-        trace_script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                    "foc_trace_dump.py")
+        trace_script = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "foc_trace_dump.py")
         try:
             subprocess.run([sys.executable, trace_script, "--port", args.port,
                             "--csv"], check=False, timeout=20.0)

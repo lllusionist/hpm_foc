@@ -147,8 +147,9 @@ def main():
 
         link.send(CMD["opmode"], 1.0)   # 速度模式
         time.sleep(0.2)
-        link.send(CMD["velocity"], args.rps)
         link.send(CMD["enable"])
+        time.sleep(0.1)
+        link.send(CMD["velocity"], args.rps)
         link.wait(2.0)                  # 起转 + 稳定
         link.clear()
         link.wait(args.seconds)         # 稳态录制

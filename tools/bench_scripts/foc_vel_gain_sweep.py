@@ -241,8 +241,9 @@ def main():
         link.send(CMD["velki"], KI0)
         link.close()
 
-    out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "bench_results")
+    out_dir = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "bench_results")
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir,
                         f"vel_gain_sweep_{time.strftime('%Y%m%d_%H%M%S')}.json")

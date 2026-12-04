@@ -237,8 +237,9 @@ def main():
                       f"{np.percentile(e, 95):.3f} rad, "
                       f"flux {np.median(flux)*1e3:.3f} mWb, "
                       f"vel {np.median(arr[nfo, 7]):.2f} rps")
-            out = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                               "bench_results")
+            out = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "bench_results")
             os.makedirs(out, exist_ok=True)
             path = os.path.join(out, f"sensorless_{time.strftime('%Y%m%d_%H%M%S')}.csv")
             names = [f"ch{i}" for i in range(NCH)]

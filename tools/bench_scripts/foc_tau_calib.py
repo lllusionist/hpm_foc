@@ -265,8 +265,11 @@ def main():
         time.sleep(0.3)
         link.clear()  # 丢掉掩码切换瞬间的错位帧
 
-        link.send(CMD["velocity"], args.rps)
+        link.send(CMD["opmode"], 1.0)
+        time.sleep(0.2)
         link.send(CMD["enable"])
+        time.sleep(0.1)
+        link.send(CMD["velocity"], args.rps)
         link.wait(2.5)
         link.send(CMD["vsrc"], 1.0)   # 切入实测电压 (100ms 混合)
         link.wait(0.8)
@@ -322,8 +325,9 @@ def main():
         link.wait(0.3, hb=10.0)
         link.close()
 
-    out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "bench_results")
+    out_dir = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "bench_results")
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir,
                         "tau_calib_%s.json" % time.strftime("%Y%m%d_%H%M%S"))
