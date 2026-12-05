@@ -156,10 +156,9 @@ class MainWindow(QWidget):
         outer.setSpacing(0)
         root = QFrame()
         root.setObjectName("Root")
+        root.setProperty("max", "0")
         self._outer = outer
         self._root = root
-        root.setStyleSheet("QFrame#Root{background:%s;border:1px solid %s;border-radius:8px;}" %
-                           (theme.BG, theme.BORDER))
         outer.addWidget(root)
         v = QVBoxLayout(root)
         v.setContentsMargins(0, 0, 0, 0)
@@ -168,7 +167,12 @@ class MainWindow(QWidget):
         self.title = TitleBar()
         v.addWidget(self.title)
 
-        v.addWidget(self._build_toolbar())
+        tb_wrap = QWidget()
+        tb_lay = QVBoxLayout(tb_wrap)
+        tb_lay.setContentsMargins(8, 8, 8, 0)
+        tb_lay.setSpacing(0)
+        tb_lay.addWidget(self._build_toolbar())
+        v.addWidget(tb_wrap)
 
         body = QHBoxLayout()
         body.setContentsMargins(8, 8, 8, 8)
@@ -199,31 +203,38 @@ class MainWindow(QWidget):
 
     def _build_toolbar(self):
         bar = QFrame()
-        bar.setStyleSheet("QFrame{background:transparent;}")
+        bar.setObjectName("Toolbar")
         rows = QVBoxLayout(bar)
-        rows.setContentsMargins(10, 6, 10, 6)
-        rows.setSpacing(6)
+        rows.setContentsMargins(10, 8, 10, 8)
+        rows.setSpacing(7)
         drive = QHBoxLayout()
-        drive.setSpacing(10)
+        drive.setSpacing(8)
         tools = QHBoxLayout()
-        tools.setSpacing(10)
+        tools.setSpacing(8)
         rows.addLayout(drive)
         rows.addLayout(tools)
 
         drive.addWidget(QLabel("模式"))
+        seg = QFrame()
+        seg.setObjectName("Seg")
+        seg_lay = QHBoxLayout(seg)
+        seg_lay.setContentsMargins(3, 3, 3, 3)
+        seg_lay.setSpacing(2)
         self.mode_buttons = []
         self.mode_group = QButtonGroup(self)
         self.mode_group.setExclusive(True)
         for i, name in enumerate(MODE_NAMES):
             b = QPushButton(name)
-            b.setObjectName("Toggle")
+            b.setObjectName("SegItem")
             b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
             if i not in NFO_OP_MODES:
                 b.setFixedWidth(58)
             b.clicked.connect(lambda _=False, idx=i: self._on_mode(idx))
             self.mode_group.addButton(b, i)
-            drive.addWidget(b)
+            seg_lay.addWidget(b)
             self.mode_buttons.append(b)
+        drive.addWidget(seg)
 
         self.lbl_fault = QLabel("—")
         self.btn_clear_fault = QPushButton("清除错误")
@@ -345,8 +356,16 @@ class MainWindow(QWidget):
         self.split.setSizes(sizes)
         v.addWidget(self.split, 1)
 
+        # 底部操作区统一收进一张白卡片, 和左右面板同一套层次
+        ctrl = QFrame()
+        ctrl.setObjectName("Card")
+        theme.shadow(ctrl)
+        cv = QVBoxLayout(ctrl)
+        cv.setContentsMargins(11, 9, 11, 10)
+        cv.setSpacing(8)
+
         row = QHBoxLayout()
-        row.setSpacing(10)
+        row.setSpacing(8)
         self.btn_clear = QPushButton("清空数据")
         row.addWidget(self.btn_clear)
         row.addWidget(QLabel("曲线冻结"))
@@ -357,10 +376,10 @@ class MainWindow(QWidget):
         row.addStretch(1)
         self.btn_auto = QPushButton("Auto")
         row.addWidget(self.btn_auto)
-        v.addLayout(row)
+        cv.addLayout(row)
 
         row2 = QHBoxLayout()
-        row2.setSpacing(10)
+        row2.setSpacing(8)
         self.lbl_target = QLabel(TARGET_DEFS[0][0])
         row2.addWidget(self.lbl_target)
         self.ent_target = QLineEdit("0")
@@ -375,18 +394,17 @@ class MainWindow(QWidget):
         self.btn_target_lim.setToolTip("点击直接修改当前滑条的限幅上限")
         row2.addWidget(self.btn_target_lim)
         self.btn_send_target = QToolButton()
+        self.btn_send_target.setObjectName("SendBtn")
         self.btn_send_target.setToolTip("发送目标值（回车）")
         self.btn_send_target.setFixedHeight(26)
-        self.btn_send_target.setStyleSheet(
-            "color:%s;background:#ffffff;border:1px solid #ccd2db;border-radius:6px;"
-            "QToolButton:hover{background:#f1f4f9;}" % theme.ACCENT)
+        self.btn_send_target.setCursor(Qt.PointingHandCursor)
         row2.addWidget(self.btn_send_target)
-        v.addLayout(row2)
+        cv.addLayout(row2)
 
         self.nfo_controls = QWidget()
         nfo_row = QHBoxLayout(self.nfo_controls)
         nfo_row.setContentsMargins(0, 0, 0, 0)
-        nfo_row.setSpacing(10)
+        nfo_row.setSpacing(8)
         self.cb_nfo_if = QCheckBox("I/f + NFO")
         self.cb_nfo_if.setToolTip(
             "勾选后，先由 I/f 升到接管转速，再切换到 NFO。\n"
@@ -403,7 +421,8 @@ class MainWindow(QWidget):
         self.lbl_nfo_state.setToolTip("闭环时显示 NFO 估算的机械转速。波形中的「电机转速」来自编码器。")
         nfo_row.addWidget(self.lbl_nfo_state)
         nfo_row.addStretch(1)
-        v.addWidget(self.nfo_controls)
+        cv.addWidget(self.nfo_controls)
+        v.addWidget(ctrl)
 
         self._apply_target(None)
         return w
@@ -459,6 +478,7 @@ class MainWindow(QWidget):
         self.ent_target.returnPressed.connect(self._send_target_now)
 
         self.right.visChanged.connect(self._on_vis_changed)
+        self.right.orderChanged.connect(self._save_cfg_later)
         self.overview.viewChanged.connect(self._on_overview_view)
         self.overview.resetRequested.connect(self._reset_view)
 
@@ -1468,9 +1488,9 @@ class MainWindow(QWidget):
         elif sensorless:
             send_label, tooltip = "发送速度", "机械转速，单位 rps。8 rps = 480 rpm。"
         else:
-            send_label, tooltip = "➤", ""
+            send_label, tooltip = "发送", ""
         self.btn_send_target.setText(send_label)
-        self.btn_send_target.setFixedWidth(self.btn_send_target.sizeHint().width() if sensorless else 30)
+        self.btn_send_target.setFixedWidth(self.btn_send_target.sizeHint().width() + 6)
         self.ent_target.setToolTip(tooltip)
         if mode is None:
             self._target_key = None
@@ -2006,9 +2026,16 @@ class MainWindow(QWidget):
         else:
             # 多故障并发: 展开成文本, 用 / 连接 (如 "母线过压/母线欠压")
             self.lbl_fault.setText("/".join(fault_texts(code)))
-        color = theme.RED if active else theme.GREEN if code == 0 else theme.FG_DIM
-        self.lbl_fault.setStyleSheet(
-            "color:%s;background:transparent;font-weight:600;" % color)
+        if active:
+            chip = ("color:%s;background:#fdecea;border:1px solid #f0b4ae;"
+                    "border-radius:10px;padding:2px 9px;font-weight:600;" % theme.RED)
+        elif code == 0:
+            chip = ("color:%s;background:#eaf6ee;border:1px solid #c9e6d3;"
+                    "border-radius:10px;padding:2px 9px;font-weight:600;" % theme.GREEN)
+        else:
+            chip = ("color:%s;background:transparent;border:1px solid transparent;"
+                    "border-radius:10px;padding:2px 9px;font-weight:600;" % theme.FG_DIM)
+        self.lbl_fault.setStyleSheet(chip)
         # 状态灯 (故障码来自固件解析, 位掩码用 & 判断)
         w = self.left.status_widgets
         self._set_dot(w["enabled"],
@@ -2132,20 +2159,23 @@ class MainWindow(QWidget):
             if scr is not None:
                 self.setGeometry(scr.availableGeometry())   # 工作区, 不含任务栏
             self._outer.setContentsMargins(0, 0, 0, 0)
-            self._root.setStyleSheet(
-                "QFrame#Root{background:%s;border:none;border-radius:0;}" % theme.BG)
+            self._set_root_max(True)
 
     def restore_from_max(self):
         if not self._is_max:
             return
         self._is_max = False
         self._outer.setContentsMargins(EDGE, EDGE, EDGE, EDGE)
-        self._root.setStyleSheet(
-            "QFrame#Root{background:%s;border:1px solid %s;border-radius:8px;}" %
-            (theme.BG, theme.BORDER))
+        self._set_root_max(False)
         if self._normal_geo is not None:
             self.setGeometry(self._normal_geo)
         self._clamp_to_screen()
+
+    def _set_root_max(self, on):
+        """最大化时去掉外框圆角与描边, 还原时恢复 (走 QSS 属性选择器)."""
+        self._root.setProperty("max", "1" if on else "0")
+        self._root.style().unpolish(self._root)
+        self._root.style().polish(self._root)
 
     def _edge_at(self, pos):
         r = self.rect()

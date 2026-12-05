@@ -84,6 +84,33 @@ WAVE_CHANNELS = tuple(
     if short in ("nfo_phase", "nfo_vel") or not short.startswith(_HIDDEN_WAVE_PREFIXES)
 )
 
+# 右侧数据面板的分组: (组名, 通道短名元组).
+# 顺序即默认显示顺序, 用户可在界面上拖动分组块调整, 顺序存进配置的 group_order.
+DISPLAY_GROUPS = [
+    ("电流", ("Ia", "Ib", "Ic", "isum", "Id", "Iq", "Iq_set", "torque")),
+    ("速度", ("vel_set", "vel", "phase_vel")),
+    ("无感", ("nfo_vel", "nfo_phase", "control_phase")),
+    ("母线", ("Vbus", "Ibus")),
+    ("位置", ("pos_target", "pos_actual", "pos_error", "phase")),
+    ("电压与状态", ("Vmag", "sat", "Vd", "Vq", "Va", "Vb", "Vc", "fault", "statusword")),
+]
+GROUP_NAMES = tuple(name for name, _ in DISPLAY_GROUPS)
+# "其他" 是兜底组: 固件新增但没归类的通道都落在这里, 同样参与拖动排序
+OTHER_GROUP = "其他"
+DEFAULT_GROUP_ORDER = list(GROUP_NAMES) + [OTHER_GROUP]
+
+
+def normalize_group_order(order):
+    """把外部读进来的组顺序规整成: 已知组按原顺序在前, 缺失组按默认序补在后面."""
+    if not isinstance(order, (list, tuple)):
+        return list(DEFAULT_GROUP_ORDER)
+    seen = []
+    for name in order:
+        if isinstance(name, str) and name in DEFAULT_GROUP_ORDER and name not in seen:
+            seen.append(name)
+    return seen + [n for n in DEFAULT_GROUP_ORDER if n not in seen]
+
+
 # 故障码/状态灯 (自动从固件 foc.h 的 FOC_FAULT_* 读取, 读不到用内置表)
 from .fwconfig import load as _load_fw
 
@@ -178,6 +205,8 @@ class ChannelModel:
         self.gain = [1.0] * NCH
         self.off = [0.0] * NCH
         self.shown = [False] * NCH
+        # 右侧数据面板的分组显示顺序 (可拖动调整, 存配置)
+        self.group_order = list(DEFAULT_GROUP_ORDER)
         # 默认: 选择性波形图显示 转速反馈/指令
         for i in indices_of("vel", "vel_set"):
             self.shown[i] = True
@@ -210,6 +239,7 @@ class ChannelModel:
             "gain": list(self.gain),
             "off": list(self.off),
             "shown": list(self.shown),
+            "group_order": list(self.group_order),
         }
 
     # 旧配置里存过 data1/data2... 这类占位名, 会覆盖固件里的真实通道名
@@ -248,3 +278,5 @@ class ChannelModel:
             for i in WAVE_CHANNELS:
                 if i < len(shown):
                     self.set_shown(i, shown[i])
+        if "group_order" in cfg:
+            self.group_order = normalize_group_order(cfg.get("group_order"))

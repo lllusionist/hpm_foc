@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 import unittest
 
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
-from focscope.channels import ChannelModel, NCH, CHANNELS, FAULT_TEXT
+from focscope.channels import (ChannelModel, NCH, CHANNELS, FAULT_TEXT,
+                               DEFAULT_GROUP_ORDER, normalize_group_order)
 from focscope.fwconfig import _parse_faults, _parse_fs
 from focscope.panels import ChannelDialog, RightDataPanel
 
@@ -123,11 +126,11 @@ class TestWaveformChannels(unittest.TestCase):
         panel = RightDataPanel(model)
         self.addCleanup(panel.close)
         expected_grouped = [
-            6, 7, 15,
             0, 1, 2, 16, 3, 4, 5, 8,
+            6, 7, 15,
+            53, 25, 51,
             9, 21,
             22, 23, 24, 14,
-            53, 25, 51,
             10, 11, 12, 13, 17, 18, 19, 20,
         ]
         self.assertEqual(list(panel.rows), expected_grouped)
@@ -144,6 +147,137 @@ class TestWaveformChannels(unittest.TestCase):
         dialog._accept()
         self.assertEqual(model.shown_channels(), visible)
         self.assertEqual(model.disp[51], "实际控制角")
+
+
+class TestGroupOrder(unittest.TestCase):
+    """右侧数据面板的分组可以拖动重排, 顺序存进配置."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(
+            ["foc-scope-test", "-platform", "offscreen"]
+        )
+
+    def test_default_order(self):
+        self.assertEqual(DEFAULT_GROUP_ORDER[:6],
+                         ["电流", "速度", "无感", "母线", "位置", "电压与状态"])
+        self.assertEqual(ChannelModel().group_order, DEFAULT_GROUP_ORDER)
+
+    def test_normalize_drops_unknown_and_appends_missing(self):
+        self.assertEqual(normalize_group_order(["位置", "瞎写", "电流"]),
+                         ["位置", "电流", "速度", "无感", "母线", "电压与状态", "其他"])
+        self.assertEqual(normalize_group_order(None), DEFAULT_GROUP_ORDER)
+
+    def test_saved_order_round_trip(self):
+        m = ChannelModel()
+        m.group_order = ["母线", "电流", "速度", "无感", "位置", "电压与状态", "其他"]
+        m2 = ChannelModel()
+        m2.load_cfg(m.to_cfg())
+        self.assertEqual(m2.group_order, m.group_order)
+        self.assertEqual(m2.to_cfg()["group_order"], m.group_order)
+
+    def _drag(self, panel, title, target, ratio=0.75, on_row=False):
+        """模拟真实分发: 按下命中光标下的控件, 移动/松开仍然回到它."""
+        box = panel.sortbox
+        cur = box.find(title)
+        nxt = box.find(target)
+        src = cur.rows[1] if on_row else cur.grip
+        gp = src.mapToGlobal(src.rect().center())
+        hit = panel.childAt(panel.mapFromGlobal(gp)) or src
+
+        def send(kind, y, button):
+            ev = QMouseEvent(kind, QPointF(1, 1), QPointF(gp.x(), y), button,
+                             Qt.LeftButton, Qt.NoModifier)
+            self.app.sendEvent(hit, ev)
+            self.app.processEvents()
+
+        send(QEvent.MouseButtonPress, gp.y(), Qt.LeftButton)
+        y = nxt.mapToGlobal(nxt.rect().topLeft()).y() + nxt.height() * ratio
+        send(QEvent.MouseMove, y, Qt.NoButton)
+        send(QEvent.MouseButtonRelease, y, Qt.LeftButton)
+
+    def test_drag_block_moves_group_and_updates_model(self):
+        model = ChannelModel()
+        panel = RightDataPanel(model)
+        self.addCleanup(panel.close)
+        panel.resize(300, 900)
+        panel.show()
+        self.app.processEvents()
+
+        box = panel.sortbox
+        self.assertEqual(box.order(), DEFAULT_GROUP_ORDER[:6])
+
+        fired = []
+        panel.orderChanged.connect(lambda: fired.append(1))
+        self._drag(panel, "电流", "速度")
+
+        self.assertEqual(box.order()[:2], ["速度", "电流"])
+        self.assertEqual(model.group_order[:2], ["速度", "电流"])
+        self.assertEqual(len(fired), 1)
+        # 拖动结束后卡片投影要恢复, 否则界面会变成一张平板
+        self.assertTrue(all(b.graphicsEffect() is not None for b in box.blocks))
+        self.assertIsNone(box._ghost)
+
+    def test_drag_upward_from_grip_also_works(self):
+        model = ChannelModel()
+        panel = RightDataPanel(model)
+        self.addCleanup(panel.close)
+        panel.resize(300, 900)
+        panel.show()
+        self.app.processEvents()
+
+        box = panel.sortbox
+        self._drag(panel, "电压与状态", "位置", ratio=0.2)
+        self.assertEqual(box.order()[-2:], ["电压与状态", "位置"])
+
+    def test_only_grip_shows_hand_cursor(self):
+        model = ChannelModel()
+        panel = RightDataPanel(model)
+        self.addCleanup(panel.close)
+        panel.resize(300, 900)
+        panel.show()
+        self.app.processEvents()
+
+        block = panel.sortbox.find("电流")
+        self.assertEqual(block.grip.cursor().shape(), Qt.OpenHandCursor)
+        self.assertNotEqual(block.cursor().shape(), Qt.OpenHandCursor)
+        self.assertNotEqual(block.head.cursor().shape(), Qt.OpenHandCursor)
+
+    def test_press_on_data_row_does_not_start_drag(self):
+        model = ChannelModel()
+        panel = RightDataPanel(model)
+        self.addCleanup(panel.close)
+        panel.resize(300, 900)
+        panel.show()
+        self.app.processEvents()
+
+        box = panel.sortbox
+        row = box.find("电流").rows[1]
+        gp = row.mapToGlobal(row.rect().center())
+        hit = panel.childAt(panel.mapFromGlobal(gp)) or row
+        ev = QMouseEvent(QEvent.MouseButtonPress, QPointF(1, 1), QPointF(gp),
+                         Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        self.app.sendEvent(hit, ev)
+        self.app.processEvents()
+        self.assertIsNone(box._drag)
+
+    def test_click_on_checkbox_does_not_start_drag(self):
+        model = ChannelModel()
+        panel = RightDataPanel(model)
+        self.addCleanup(panel.close)
+        panel.resize(300, 900)
+        panel.show()
+        self.app.processEvents()
+
+        box = panel.sortbox
+        cb = panel.checks[0]
+        gp = cb.mapToGlobal(cb.rect().center())
+        ev = QMouseEvent(QEvent.MouseButtonPress, QPointF(1, 1), QPointF(gp),
+                         Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        self.app.sendEvent(cb, ev)
+        self.app.processEvents()
+        self.assertIsNone(box._drag)
+
 
 
 if __name__ == "__main__":

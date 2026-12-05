@@ -2,17 +2,21 @@
 """界面组件: 标题栏 / 左侧控制面板 / 右侧数据面板 / 底部状态栏 / 通道设置对话框."""
 from time import monotonic
 
-from PySide6.QtCore import Qt, Signal, QRectF, QPointF, QSize
-from PySide6.QtGui import QColor, QPainter, QPixmap, QPen, QBrush, QFont, QIcon
+from PySide6.QtCore import Qt, Signal, QRectF, QPointF, QSize, QEvent
+from PySide6.QtGui import (QColor, QPainter, QPixmap, QPen, QBrush, QFont, QIcon,
+                           QPolygonF)
 from PySide6.QtWidgets import (
     QWidget, QFrame, QLabel, QPushButton, QToolButton, QComboBox, QLineEdit,
     QVBoxLayout, QHBoxLayout, QGridLayout, QSlider, QScrollArea, QDialog,
     QTableWidget, QTableWidgetItem, QHeaderView, QCheckBox, QAbstractItemView,
     QSizePolicy, QDoubleSpinBox, QStyle, QToolTip, QButtonGroup, QStackedWidget,
+    QGraphicsDropShadowEffect,
 )
 
 from . import theme
-from .channels import CHANNELS, NCH, STATUS_ITEMS, WAVE_CHANNELS, fault_texts, index_of
+from .channels import (CHANNELS, NCH, STATUS_ITEMS, WAVE_CHANNELS, DISPLAY_GROUPS,
+                       DEFAULT_GROUP_ORDER, OTHER_GROUP, fault_texts, index_of,
+                       normalize_group_order)
 from .vofa_source import source_info
 from .fwconfig import load as _load_fw
 
@@ -42,13 +46,30 @@ def card(title):
     f = QFrame()
     f.setObjectName("Card")
     v = QVBoxLayout(f)
-    v.setContentsMargins(10, 8, 10, 10)
-    v.setSpacing(6)
+    v.setContentsMargins(11, 9, 11, 11)
+    v.setSpacing(7)
     if title:
         t = QLabel(title)
         t.setObjectName("CardTitle")
         v.addWidget(t)
+    theme.shadow(f)
     return f, v
+
+
+def _send_icon(color, size=12):
+    """现画一个向右的小三角, 代替字体里可能缺字的 ➤."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    s = float(size)
+    p.drawPolygon(QPolygonF([QPointF(s * 0.28, s * 0.18),
+                             QPointF(s * 0.80, s * 0.50),
+                             QPointF(s * 0.28, s * 0.82)]))
+    p.end()
+    return QIcon(pm)
 
 
 def _nav_icon(kind, color, size=18):
@@ -147,11 +168,11 @@ class TitleBar(QFrame):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(40)
-        self.setStyleSheet("QFrame{background:%s;border:none;}" % theme.TITLEBAR)
+        self.setObjectName("TitleBar")
+        self.setFixedHeight(42)
         self._drag = None
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 0, 6, 0)
+        lay.setContentsMargins(10, 0, 6, 0)
         lay.setSpacing(4)
 
         icon = QLabel()
@@ -159,23 +180,24 @@ class TitleBar(QFrame):
         lay.addWidget(icon)
 
         title = QLabel("FOC 上位机")
-        title.setStyleSheet("color:%s;font-size:13px;font-weight:600;background:transparent;" % theme.FG)
+        title.setObjectName("TitleText")
         lay.addWidget(title)
-        lay.addSpacing(8)
+        lay.addSpacing(10)
 
         for text, tip, sig in (
-            ("⚙", "通道设置", self.request_settings),
-            ("⌫", "清空数据", self.request_clear),
+            ("设置", "通道设置", self.request_settings),
+            ("清空", "清空数据", self.request_clear),
             ("频谱", "FFT 频谱", self.request_spectrum),
             ("矢量", "矢量图 (dq/αβ)", self.request_vector),
             ("回放", "打开波形记录 CSV", self.request_replay),
         ):
             b = QToolButton()
+            b.setObjectName("TitleBtn")
             b.setText(text)
             b.setToolTip(tip)
-            b.setFixedSize(28 if len(text) == 1 else 40, 26)
-            b.setStyleSheet("color:%s;background:transparent;border:none;border-radius:6px;"
-                            "QToolButton:hover{background:#eceff4;}" % theme.FG_DIM)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(26)
+            b.setMinimumWidth(30)
             if sig:
                 b.clicked.connect(sig.emit)
             lay.addWidget(b)
@@ -183,21 +205,18 @@ class TitleBar(QFrame):
         lay.addStretch(1)
 
         self._conn = QLabel("未连接")
-        self._conn.setStyleSheet("color:%s;background:transparent;" % theme.FG_DIM)
+        self._conn.setObjectName("ConnPill")
+        self._conn.setProperty("on", "0")
         lay.addWidget(self._conn)
-        lay.addSpacing(6)
+        lay.addSpacing(8)
 
         for text, sig, name in (("–", self.request_min, "min"),
-                                ("▢", self.request_max, "max"),
+                                ("□", self.request_max, "max"),
                                 ("✕", self.request_close, "close")):
             b = QToolButton()
             b.setText(text)
+            b.setObjectName("WinClose" if name == "close" else "WinBtn")
             b.setFixedSize(34, 26)
-            hover = "#e81123" if name == "close" else "#eceff4"
-            fg = "#ffffff" if name == "close" else theme.FG_DIM
-            b.setStyleSheet("color:%s;background:transparent;border:none;border-radius:6px;"
-                            "QToolButton:hover{background:%s;color:%s;}" %
-                            (fg, hover, "#ffffff" if name == "close" else theme.FG))
             b.clicked.connect(sig.emit)
             lay.addWidget(b)
 
@@ -220,7 +239,9 @@ class TitleBar(QFrame):
 
     def set_connected(self, on, text):
         self._conn.setText(text)
-        self._conn.setStyleSheet("color:%s;background:transparent;" % (theme.GREEN if on else theme.FG_DIM))
+        self._conn.setProperty("on", "1" if on else "0")
+        self._conn.style().unpolish(self._conn)
+        self._conn.style().polish(self._conn)
 
     # 拖动 / 双击最大化
     def mousePressEvent(self, ev):
@@ -354,11 +375,13 @@ class Stepper(QWidget):
         lay.addWidget(self.plus)
 
         self.send = QToolButton()
-        self.send.setText("➤")
+        self.send.setIcon(_send_icon(theme.ACCENT))
+        self.send.setIconSize(QSize(12, 12))
         self.send.setToolTip("发送")
         self.send.setFixedSize(24, 24)
-        self.send.setStyleSheet("color:%s;background:transparent;border:none;"
-                                "QToolButton:hover{background:#eceff4;border-radius:6px;}" % theme.ACCENT)
+        self.send.setCursor(Qt.PointingHandCursor)
+        self.send.setStyleSheet("background:transparent;border:none;"
+                                "QToolButton:hover{background:#eceff4;border-radius:6px;}")
         lay.addWidget(self.send)
 
         self.minus.clicked.connect(lambda: self._bump(-1))
@@ -785,8 +808,277 @@ class LeftPanel(QWidget):
                     pass
 
 
+class GripStrip(QWidget):
+    """分组卡片左缘的拖动手柄.
+
+    小手光标只在这一条上出现, 其余区域保持普通箭头, 避免整块都是抓手.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedWidth(GroupBlock.GRIP_W)
+        self.setCursor(Qt.OpenHandCursor)
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setToolTip("按住这里拖动, 可调整这一组数据在面板中的前后位置")
+        self._hover = False
+
+    def enterEvent(self, ev):
+        self._hover = True
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        self._hover = False
+        self.update()
+        super().leaveEvent(ev)
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        if self._hover:
+            p.setBrush(QColor(26, 115, 232, 30))
+            p.drawRoundedRect(QRectF(0.5, 1.5, self.width() - 1.0,
+                                     self.height() - 3.0), 4, 4)
+        p.setBrush(QColor(theme.ACCENT if self._hover else theme.FG_FAINT))
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        for dy in (-9.0, -3.0, 3.0, 9.0):
+            for dx in (-2.6, 2.6):
+                p.drawEllipse(QPointF(cx + dx, cy + dy), 1.25, 1.25)
+
+
+class GroupBlock(QWidget):
+    """右侧数据面板里的一个分组块: 毛玻璃卡片, 靠左缘手柄拖动调整前后顺序."""
+
+    GRIP_W = 18
+
+    def __init__(self, title, parent=None):
+        super().__init__(parent)
+        self.title = title
+        self.setObjectName("GroupBlock")
+        self.setAttribute(Qt.WA_StyledBackground, True)  # QWidget 必须显式开启才画 QSS 背景
+        self.setAttribute(Qt.WA_Hover, True)
+        self.setMouseTracking(True)
+        h = QHBoxLayout(self)
+        h.setContentsMargins(4, 6, 10, 8)
+        h.setSpacing(4)
+        self.grip = GripStrip(self)
+        h.addWidget(self.grip)
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(4)
+        h.addLayout(col, 1)
+        self.head = QLabel("%s" % title)
+        self.head.setObjectName("Dim")
+        self.head.setStyleSheet(
+            "color:%s;background:transparent;font-weight:600;" % theme.FG_DIM)
+        col.addWidget(self.head)
+        self.body = QVBoxLayout()
+        self.body.setContentsMargins(0, 0, 0, 0)
+        self.body.setSpacing(4)
+        col.addLayout(self.body)
+        self.rows = []
+        self._apply_shadow()
+
+    def _apply_shadow(self):
+        """卡片投影: 拖动期间会先摘掉, 结束时必须重新创建 (Qt 会销毁被摘下的效果对象)."""
+        eff = QGraphicsDropShadowEffect(self)
+        eff.setBlurRadius(18)
+        eff.setOffset(0, 3)
+        eff.setColor(QColor(31, 35, 40, 40))
+        self.setGraphicsEffect(eff)
+
+    def add_row(self, w):
+        self.body.addWidget(w)
+        self.rows.append(w)
+
+    def set_dragging(self, on):
+        """拖动中: 变成半透明占位框并去掉阴影 (阴影留给跟手的浮动预览)."""
+        if on:
+            self.setStyleSheet(
+                "QWidget#GroupBlock{background:#30FFFFFF;"
+                "border:1px dashed #B01A73E8;border-radius:10px;}")
+            self.setGraphicsEffect(None)
+            self.grip.setCursor(Qt.ClosedHandCursor)
+        else:
+            self.setStyleSheet("")
+            self._apply_shadow()
+            self.grip.setCursor(Qt.OpenHandCursor)
+
+
+class DragGhost(QWidget):
+    """跟手的浮动预览: 拖动时把分组块整张图挂到鼠标下."""
+
+    def __init__(self):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.lb = QLabel(self)
+        self.lb.setAttribute(Qt.WA_TransparentForMouseEvents)
+        eff = QGraphicsDropShadowEffect(self.lb)
+        eff.setBlurRadius(24)
+        eff.setOffset(0, 7)
+        eff.setColor(QColor(31, 35, 40, 80))
+        self.lb.setGraphicsEffect(eff)
+        self._margin = 20
+
+    def show_pixmap(self, pm, pos):
+        self.lb.setPixmap(pm)
+        m = self._margin
+        self.lb.setGeometry(m, m, pm.width(), pm.height())
+        self.setFixedSize(pm.width() + 2 * m, pm.height() + 2 * m)
+        self.move(pos.x() - m, pos.y() - m)
+        self.show()
+        self.raise_()
+
+
+class SortableGroupBox(QWidget):
+    """纵向堆叠的分组块容器: 按住任意一块上下拖动即可调整顺序."""
+
+    orderChanged = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.v = QVBoxLayout(self)
+        self.v.setContentsMargins(0, 0, 0, 0)
+        self.v.setSpacing(9)
+        self.blocks = []
+        self._drag = None
+        self._press_g = None
+        self._grab_off = None
+        self._moved = False
+        self._ghost = None
+
+    def add_block(self, block):
+        block.setParent(self)
+        block.installEventFilter(self)   # 拖动中移动/松开靠 grabMouse 回到这里
+        block.grip.installEventFilter(self)  # 只有手柄能发起拖动
+        self.v.addWidget(block)
+        self.blocks.append(block)
+        return block
+
+    def order(self):
+        return [b.title for b in self.blocks]
+
+    def find(self, title):
+        for b in self.blocks:
+            if b.title == title:
+                return b
+        return None
+
+    def set_order(self, names):
+        """按给定组名重排; 未列出的组保持原有相对顺序排在最后."""
+        rank = {n: i for i, n in enumerate(names)}
+        tail = len(rank)
+        ordered = sorted(enumerate(self.blocks),
+                         key=lambda t: (rank.get(t[1].title, tail), t[0]))
+        self.blocks = [b for _, b in ordered]
+        self._reflow()
+
+    def _reflow(self):
+        for b in self.blocks:
+            self.v.removeWidget(b)
+        for b in self.blocks:
+            self.v.addWidget(b)
+
+    # ---------- 拖动 ----------
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        try:
+            if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+                block = self._block_of(obj)
+                if block is not None:
+                    self._begin(block, ev)
+                    return True
+            elif t == QEvent.MouseMove and self._drag is not None:
+                self._on_move(ev)
+                return True
+            elif t == QEvent.MouseButtonRelease and self._drag is not None:
+                self._finish()
+                return True
+        except Exception:
+            self._finish(force=True)
+        return super().eventFilter(obj, ev)
+
+    def _block_of(self, obj):
+        """只有左缘手柄算拖动起点, 卡片其余地方不响应."""
+        for b in self.blocks:
+            if obj is b.grip:
+                return b
+        return None
+
+    def _begin(self, block, ev):
+        self._drag = block
+        self._moved = False
+        gp = ev.globalPosition()
+        self._press_g = gp
+        top_left = block.mapToGlobal(block.rect().topLeft())
+        self._grab_off = (gp.x() - top_left.x(), gp.y() - top_left.y())
+        # 显式抓鼠标: 即使平台不保留隐式抓取, 后续移动/松开也一定回到这一块
+        try:
+            block.grabMouse()
+        except Exception:
+            pass
+
+    def _on_move(self, ev):
+        gp = ev.globalPosition()
+        if not self._moved:
+            if (abs(gp.x() - self._press_g.x()) < 5 and
+                    abs(gp.y() - self._press_g.y()) < 5):
+                return
+            self._moved = True
+            # 先抓原样的卡片图给浮动预览, 再把原位置换成占位框
+            pixmap = self._drag.grab()
+            self._drag.set_dragging(True)
+            self._ghost = DragGhost()
+            self._ghost.show_pixmap(pixmap, self._drag.mapToGlobal(
+                self._drag.rect().topLeft()))
+        if self._ghost is not None:
+            self._ghost.move(int(gp.x() - self._grab_off[0]) - self._ghost._margin,
+                             int(gp.y() - self._grab_off[1]) - self._ghost._margin)
+        i = self.blocks.index(self._drag)
+        if i > 0:
+            prev = self.blocks[i - 1]
+            if gp.y() < prev.mapToGlobal(prev.rect().topLeft()).y() + prev.height() * 0.5:
+                self._swap(i, i - 1)
+                return
+        if i < len(self.blocks) - 1:
+            nxt = self.blocks[i + 1]
+            if gp.y() > nxt.mapToGlobal(nxt.rect().topLeft()).y() + nxt.height() * 0.5:
+                self._swap(i, i + 1)
+
+    def _swap(self, a, b):
+        self.blocks[a], self.blocks[b] = self.blocks[b], self.blocks[a]
+        self._reflow()
+
+    def _finish(self, force=False):
+        block, moved = self._drag, self._moved
+        self._drag = None
+        self._moved = False
+        if block is not None:
+            try:
+                block.releaseMouse()
+            except Exception:
+                pass
+            try:
+                block.set_dragging(False)
+            except Exception:
+                pass
+        if self._ghost is not None:
+            self._ghost.close()
+            self._ghost.deleteLater()
+            self._ghost = None
+        if moved and not force:
+            self.orderChanged.emit()
+
+
+
 class RightDataPanel(QWidget):
     visChanged = Signal()
+    orderChanged = Signal()
 
     def __init__(self, model, store=None, parent=None):
         super().__init__(parent)
@@ -796,8 +1088,10 @@ class RightDataPanel(QWidget):
         self._last_values_at = 0.0
         self._row_txt = [""] * NCH
         self.setFixedWidth(300)
+        self.setObjectName("DataPanel")
+        self.setAttribute(Qt.WA_StyledBackground, True)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setContentsMargins(10, 8, 8, 8)
         lay.setSpacing(6)
 
         head = QHBoxLayout()
@@ -817,9 +1111,11 @@ class RightDataPanel(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setViewportMargins(0, 0, 0, 0)
         inner = QWidget()
         self.v = QVBoxLayout(inner)
-        self.v.setContentsMargins(2, 2, 2, 2)
+        # 左右留出余量, 免得分组卡片的投影被滚动区域裁掉
+        self.v.setContentsMargins(4, 4, 12, 8)
         self.v.setSpacing(7)
 
         self.rows = {}
@@ -827,17 +1123,12 @@ class RightDataPanel(QWidget):
         self.dots = {}
         self.checks = {}
         self.power_val = None
-        groups = [
-            ("速度", ("vel_set", "vel", "phase_vel")),
-            ("电流", ("Ia", "Ib", "Ic", "isum", "Id", "Iq", "Iq_set", "torque")),
-            ("母线", ("Vbus", "Ibus")),
-            ("位置", ("pos_target", "pos_actual", "pos_error", "phase")),
-            ("无感", ("nfo_vel", "nfo_phase", "control_phase")),
-            ("电压与状态", ("Vmag", "sat", "Vd", "Vq", "Va", "Vb", "Vc", "fault", "statusword")),
-        ]
+
+        self.sortbox = SortableGroupBox()
+        self.groups = {}
         seen = set()
         wave_set = set(WAVE_CHANNELS)
-        for title_text, keys in groups:
+        for title_text, keys in DISPLAY_GROUPS:
             indices = []
             for key in keys:
                 idx = index_of(key)
@@ -846,27 +1137,35 @@ class RightDataPanel(QWidget):
                     indices.append(idx)
             if not indices and title_text != "母线":
                 continue
-            self._add_group_header(title_text)
-            for idx in indices:
-                self.v.addWidget(self._make_row(idx))
+            self._build_group(title_text, indices)
             if title_text == "母线":
-                self.power_val = self._add_derived("母线功率", "W", theme.FG)
+                self.power_val = self._add_derived(self.groups[title_text],
+                                                   "母线功率", "W", theme.FG)
         rest = [i for i in WAVE_CHANNELS if i not in seen]
         if rest:
-            self._add_group_header("其他")
-            for idx in rest:
-                self.v.addWidget(self._make_row(idx))
+            self._build_group(OTHER_GROUP, rest)
+
+        # 按保存的顺序排列, 未保存过的用默认顺序
+        self.sortbox.set_order(normalize_group_order(
+            getattr(model, "group_order", DEFAULT_GROUP_ORDER)))
+        self.sortbox.orderChanged.connect(self._on_order_changed)
+
+        self.v.addWidget(self.sortbox)
         self.v.addStretch(1)
         scroll.setWidget(inner)
         lay.addWidget(scroll, 1)
 
-    def _add_group_header(self, title):
-        lb = QLabel(title)
-        lb.setObjectName("Dim")
-        lb.setStyleSheet(
-            "color:%s;background:transparent;font-weight:600;padding-top:4px;" % theme.FG_FAINT
-        )
-        self.v.addWidget(lb)
+    def _build_group(self, title, indices):
+        block = self.sortbox.add_block(GroupBlock(title))
+        self.groups[title] = block
+        for idx in indices:
+            block.add_row(self._make_row(idx))
+        return block
+
+    def _on_order_changed(self):
+        order = self.sortbox.order()
+        self.model.group_order = list(order)
+        self.orderChanged.emit()
 
     def _make_row(self, i):
         row = QWidget()
@@ -876,6 +1175,7 @@ class RightDataPanel(QWidget):
         cb = QCheckBox()
         cb.setChecked(self.model.shown[i])
         cb.setFixedWidth(18)
+        cb.setCursor(Qt.ArrowCursor)
         cb.toggled.connect(lambda on, i=i: self._on_vis(i, on))
         h.addWidget(cb)
         d = dot(self.model.color[i])
@@ -909,7 +1209,7 @@ class RightDataPanel(QWidget):
                 (self.model.color[i], theme.MONO))
         self.update()
 
-    def _add_derived(self, name, unit, color):
+    def _add_derived(self, block, name, unit, color):
         row = QWidget()
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
@@ -923,7 +1223,7 @@ class RightDataPanel(QWidget):
         val.setStyleSheet("color:%s;background:transparent;font-family:%s;font-weight:600;" %
                           (color, theme.MONO))
         h.addWidget(val)
-        self.v.addWidget(row)
+        block.add_row(row)
         return val
 
     def _on_stat(self, on):
@@ -982,35 +1282,30 @@ class RightDataPanel(QWidget):
 class StatusBarWidget(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("StatusBar")
         self.setFixedHeight(30)
-        self.setStyleSheet("QFrame{background:%s;border-top:1px solid %s;}" %
-                           (theme.TITLEBAR, theme.BORDER))
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 0, 10, 0)
+        lay.setContentsMargins(12, 0, 12, 0)
         lay.setSpacing(10)
         self.conn_dot = dot(theme.FG_FAINT, 9)
         lay.addWidget(self.conn_dot)
         self.lbl_conn = QLabel("未连接")
-        self.lbl_conn.setStyleSheet("color:%s;background:transparent;" % theme.FG_DIM)
         lay.addWidget(self.lbl_conn)
         lay.addWidget(self._sep())
         self.lbl_info = QLabel("FW: —   HW: —")
-        self.lbl_info.setStyleSheet("color:%s;background:transparent;" % theme.FG_DIM)
         lay.addWidget(self.lbl_info)
         lay.addWidget(self._sep())
         self.lbl_io = QLabel("TX 0 B  RX 0 B")
-        self.lbl_io.setStyleSheet("color:%s;background:transparent;" % theme.FG_DIM)
         lay.addWidget(self.lbl_io)
         lay.addStretch(1)
         self.lbl_stat = QLabel("")
-        self.lbl_stat.setStyleSheet("color:%s;background:transparent;" % theme.FG_DIM)
         lay.addWidget(self.lbl_stat)
         self._message_until = 0.0
 
     def _sep(self):
         s = QFrame()
-        s.setFixedSize(1, 16)
-        s.setStyleSheet("background:%s;border:none;" % theme.BORDER)
+        s.setObjectName("StatusSep")
+        s.setFixedSize(1, 14)
         return s
 
     def set_connected(self, on):

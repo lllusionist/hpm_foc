@@ -40,6 +40,17 @@ def _pen(color, width=1.0):
     return pen
 
 
+def _fill_panel(p, w, radius=9.0):
+    """画一块带圆角和描边的白色面板, 四角留空让底色透出来 (和左侧卡片风格一致)."""
+    r = QRectF(w.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(theme.PLOT_BG))
+    p.drawRoundedRect(r, radius, radius)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(_pen(theme.BORDER, 1.0))
+    p.drawRoundedRect(r, radius, radius)
+
+
 class PlotWidget(QWidget):
     def __init__(self, store, model, parent=None):
         super().__init__(parent)
@@ -159,7 +170,7 @@ class PlotWidget(QWidget):
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        p.fillRect(self.rect(), QColor(theme.PLOT_BG))
+        _fill_panel(p, self)
         x0, y0, x1, y1 = self._rect()
         pw, ph = x1 - x0, y1 - y0
         if pw < 20 or ph < 20:
@@ -545,7 +556,7 @@ class OverviewWidget(QWidget):
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        p.fillRect(self.rect(), QColor(theme.PLOT_BG))
+        _fill_panel(p, self)
         x0, y0, x1, y1 = self._rect()
         pw, ph = x1 - x0, y1 - y0
         if pw < 10 or ph < 10:
