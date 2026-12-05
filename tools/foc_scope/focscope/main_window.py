@@ -25,7 +25,6 @@ from .panels import (TitleBar, LeftPanel, RightDataPanel, StatusBarWidget,
                      ChannelDialog, IconRail, num, TargetSlider)
 from .recorder import Recorder, write_csv, default_dir, make_filename
 from .presets import merge_presets
-from .test_workflow import NfoTestDialog
 
 CMD_NAME = {v: k for k, v in CMD.items()}
 
@@ -314,10 +313,6 @@ class MainWindow(QWidget):
             "可用上位机日志/串口助手保存成 txt 做离线 FFT")
         for w in (self.cb_anticog, self.cb_ff, self.btn_dump_cog):
             tools.addWidget(w)
-        self.btn_nfo_test = QPushButton("NFO 并行观测")
-        self.btn_nfo_test.setToolTip("有感速度模式下对照编码器与 NFO 估算，自动录波")
-        self.btn_nfo_test.setEnabled(False)
-        tools.addWidget(self.btn_nfo_test)
         tools.addStretch(1)
         tools.addWidget(self.btn_record)
         self.btn_dump_cog.clicked.connect(lambda: self.send(CMD["dump_cog"]))
@@ -466,7 +461,6 @@ class MainWindow(QWidget):
         self.btn_anticog_sweep.clicked.connect(lambda: self.send(CMD["anticog_sweep"]))
         self.btn_zero.clicked.connect(lambda: self.send(CMD["home"]))
         self.btn_record.clicked.connect(self.toggle_record)
-        self.btn_nfo_test.clicked.connect(self.open_nfo_test)
         self.btn_clear.clicked.connect(self.clear_data)
         self.btn_freeze.clicked.connect(self.toggle_freeze)
         self.btn_auto.clicked.connect(self.autoscale_all)
@@ -989,41 +983,24 @@ class MainWindow(QWidget):
         if self.io.is_open():
             self.send(CMD["get_status"])
 
-    def open_nfo_test(self):
-        if self._nfo_busy():
-            return
-        if not self.io.is_open() or self.demo:
-            QMessageBox.information(self, "NFO 测试流程", "请先连接驱动器，再开始测试准备。")
-            return
-        dialog = getattr(self, "_nfo_test_dialog", None)
-        if dialog is None:
-            dialog = NfoTestDialog(self)
-            self._nfo_test_dialog = dialog
-        dialog.show()
-        dialog.raise_()
-        dialog.activateWindow()
-
     def _nfo_busy(self):
         return (self._nfo_enabled or self._nfo_start_request is not None
                 or self._nfo_start_until != 0.0
                 or self._nfo_stage in NFO_STAGES)
 
     def _refresh_nfo_controls(self):
-        dialog = getattr(self, "_nfo_test_dialog", None)
-        parallel_running = dialog is not None and dialog._running
         connected = self.io.is_open() and not self.io.link_lost
         busy = self._nfo_busy()
         for key, field in CURRENT_CONFIG_FIELDS.items():
             self.left.steppers[key].setEnabled(
-                connected and not parallel_running and field in self._device_config
+                connected and field in self._device_config
             )
-        self.left.cmb_param_mode.setEnabled(not parallel_running and not busy and not self._enable_requested)
+        self.left.cmb_param_mode.setEnabled(not busy and not self._enable_requested)
         self.left.btn_apply_manual.setEnabled(
-            not parallel_running and not busy and not self._enable_requested
+            not busy and not self._enable_requested
             and self.left.current_param_mode() == 1
         )
-        self.btn_nfo_test.setEnabled(connected and not self.demo and not busy)
-        self.cb_nfo_if.setEnabled(connected and not self.demo and not parallel_running
+        self.cb_nfo_if.setEnabled(connected and not self.demo
                                   and not busy and self._nfo_stage == 0)
         cfg = self._device_config
         show_if_current = self._mode in NFO_OP_MODES and self.cb_nfo_if.isChecked()
@@ -1031,7 +1008,7 @@ class MainWindow(QWidget):
         self.lbl_if_current.setVisible(show_if_current)
         self.ent_if_current.setVisible(show_if_current)
         self.ent_if_current.setEnabled(
-            connected and not self.demo and not parallel_running and can_set_if_current
+            connected and not self.demo and can_set_if_current
             and self._nfo_stage == 0 and self._nfo_start_request is None
             and not self._nfo_start_until
         )
@@ -1040,13 +1017,12 @@ class MainWindow(QWidget):
             "单位 A。启动前应用，留空使用驱动器当前值。" if can_set_if_current
             else "更新固件后可在此设置强拖电流。"
         )
-        if not parallel_running:
-            for idx, button in enumerate(self.mode_buttons):
-                button.setEnabled(not busy and (idx not in NFO_OP_MODES or not self._enable_requested))
-            self.cb_anticog.setEnabled(not busy)
-            self.cb_motor.setEnabled(not busy)
-            for button in (self.btn_anticog, self.btn_anticog_sweep, self.btn_zero):
-                button.setEnabled(connected and not busy)
+        for idx, button in enumerate(self.mode_buttons):
+            button.setEnabled(not busy and (idx not in NFO_OP_MODES or not self._enable_requested))
+        self.cb_anticog.setEnabled(not busy)
+        self.cb_motor.setEnabled(not busy)
+        for button in (self.btn_anticog, self.btn_anticog_sweep, self.btn_zero):
+            button.setEnabled(connected and not busy)
         self.nfo_controls.setVisible(self._mode in NFO_OP_MODES or self._nfo_stage in NFO_STAGES)
         if self._nfo_start_request is not None:
             label = "正在确认强拖电流" if self._nfo_start_request.confirming else "正在读取状态"

@@ -96,9 +96,6 @@ typedef struct {
 	bool direct;
 	bool acquired;
 	bool direct_proven; /* 已连续确认直启锁相，退出启动恢复窗口 */
-	float assist_iq;
-	float assist_target_iq;
-	float assist_ramp_a_per_s;
 	/* 接管瞬间的 d 轴电流基数 (A): I-f 帧的 q 轴电流换到 NFO 帧后
 	 * 落在 d 轴上, 大小 = if_current * sin(帧差)。由 sl_id_ref() 乘上
 	 * sl_id_blend() 得到实际 Id 给定。 */
@@ -119,8 +116,6 @@ bool sl_init(sl_t *sl, const sl_cfg_t *cfg);
 bool sl_start(sl_t *sl);
 bool sl_start_if(sl_t *sl, bool reverse);
 bool sl_start_direct(sl_t *sl);
-/* 直启超时或初次锁相不稳时，接续上一拍 q 轴电流启动一次 I-f。 */
-bool sl_start_assist(sl_t *sl, float iq, float target, float ramp_a_per_s);
 
 /* 中止并回到 IDLE, 保留配置. */
 void sl_abort(sl_t *sl);

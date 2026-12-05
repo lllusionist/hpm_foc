@@ -1714,34 +1714,6 @@ static void foc_sensorless_current(float id, float iq, float phase,
 	foc_current(id, iq, phase, elec_vel);
 }
 
-static void foc_try_start_assist(void)
-{
-	float target, current, limit;
-	bool current_mode;
-
-	if (g_sl.direct_proven || Config.pole_pairs <= 0 ||
-	    !(Config.current_limit > 0.0f) ||
-	    g_sl.cfg.handover_hz > Config.velocity_limit *
-		(float)Config.pole_pairs ||
-	    fabsf(g_nfo_speed_filt) >= M_2PI * g_sl.cfg.handover_hz)
-		return;
-
-	current_mode = Controller.ctrl_mode == CONTROL_MODE_CURRENT_RAMP;
-	target = current_mode ? Controller.input_current :
-		Controller.input_velocity;
-	if (!isfinite(target) || target == 0.0f)
-		return;
-
-	limit = fminf(Config.current_limit, g_sl.cfg.if_current_a);
-	current = g_sl.cfg.align_current_a;
-	if (current_mode)
-		current = fmaxf(current, fabsf(target));
-	current = copysignf(fminf(current, limit), target);
-	/* 低速失去反电势时暂用强制角，仍由原电流环控制 Iq。 */
-	(void)sl_start_assist(&g_sl, FOC.Iq_set, current,
-			      fabsf(Config.current_ramp_rate));
-}
-
 static void foc_if_handover_current(float *id, float *iq)
 {
 	uint32_t ticks = g_sl.nfo_ticks;
@@ -2086,9 +2058,6 @@ void foc_adc_callback(uint16_t ia_raw, uint16_t ib_raw, uint16_t ic_raw)
 		}
 		sl_step(&g_sl, CURRENT_MEASURE_PERIOD, quality,
 			sl_nfo_phase, sl_nfo_vel);
-		if (g_sl.direct && (g_sl.state == SL_FAILED ||
-				    g_sl.state == SL_ABORTED))
-			foc_try_start_assist();
 
 		if (prev == SL_ALIGN && g_sl.direct && g_sl.state == SL_NFO) {
 			/* 用静止角播种，保留已学习的电压偏置和 PWM 电压历史。 */
