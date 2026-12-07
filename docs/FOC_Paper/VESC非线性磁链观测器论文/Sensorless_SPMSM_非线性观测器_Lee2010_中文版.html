@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>基于非线性观测器的表贴式永磁同步电机无位置传感器控制（中文版）</title>
+<style>
+:root{--bg:#FFFFFF;--ink:#2C2C2A;--sub:#5F5E5A;--line:#E6E4DC;--panel:#F7F6F1;
+--purple:#534AB7;--purple-bg:#EEEDFE;--blue:#185FA5;--blue-bg:#E6F1FB;
+--amber:#854F0B;--amber-bg:#FAEEDA;--green:#3B6D11;--green-bg:#EAF3DE;
+--red:#A32D2D;--red-bg:#FCEBEB;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:15px;line-height:1.85}
+.wrap{max-width:940px;margin:0 auto;padding:44px 30px 90px}
+header{border-bottom:2px solid var(--ink);padding-bottom:26px;margin-bottom:26px}
+h1{font-size:26px;line-height:1.4;margin:0 0 8px;font-weight:600;letter-spacing:.2px}
+h1 small{display:block;font-size:15px;font-weight:400;color:var(--sub);margin-top:8px;line-height:1.5}
+.meta{margin-top:18px;font-size:13px;color:var(--sub);line-height:1.95}
+.meta b{color:var(--ink);font-weight:600}
+nav{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 20px;margin-bottom:36px}
+nav .t{font-weight:600;font-size:13px;margin-bottom:6px;color:var(--sub)}
+nav a{display:inline-block;margin:3px 16px 3px 0;font-size:13px;color:var(--blue);text-decoration:none}
+nav a:hover{text-decoration:underline}
+section{margin-bottom:46px}
+h2{font-size:20px;font-weight:600;margin:0 0 16px;padding-bottom:9px;border-bottom:1px solid var(--line)}
+h2 .num{color:var(--purple);margin-right:8px;font-variant-numeric:tabular-nums}
+h3{font-size:16px;font-weight:600;margin:26px 0 10px}
+h4{font-size:14.5px;font-weight:600;margin:18px 0 8px;color:var(--sub)}
+p{margin:11px 0}
+ul,ol{margin:11px 0;padding-left:24px}
+li{margin:6px 0}
+.eq{background:var(--panel);border-left:3px solid var(--purple);border-radius:0 8px 8px 0;padding:12px 16px 12px 18px;margin:13px 0;font-family:"Cambria Math","SFMono-Regular",Consolas,"Liberation Mono",monospace;font-size:15px;line-height:2.1;overflow-x:auto}
+.eq .n{float:right;color:var(--sub);font-size:13px;font-family:inherit}
+.eq i,.t i{font-family:"Times New Roman",Georgia,serif;font-style:italic;font-size:1.06em;letter-spacing:.3px}
+.eq sub,.t sub{font-size:.72em;font-style:normal}
+.eq sup,.t sup{font-size:.72em;font-style:normal}
+.eq .m{display:inline-block;vertical-align:middle;text-align:center;line-height:1.25;margin:0 3px}
+.eq .m .top{display:block;padding:0 4px;border-bottom:1px solid currentColor}
+.eq .m .bot{display:block;padding:0 4px}
+.note{border-radius:10px;padding:12px 16px;margin:15px 0;font-size:14px;line-height:1.8}
+.note .h{font-weight:600;display:block;margin-bottom:3px}
+.note.p{background:var(--purple-bg);color:#3C3489;border:1px solid #CECBF6}
+.note.b{background:var(--blue-bg);color:#0C447C;border:1px solid #B5D4F4}
+.note.a{background:var(--amber-bg);color:#633806;border:1px solid #FAC775}
+.note.g{background:var(--green-bg);color:#27500A;border:1px solid #C0DD97}
+.note.r{background:var(--red-bg);color:#791F1F;border:1px solid #F7C1C1}
+table{width:100%;border-collapse:collapse;margin:16px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:8px 12px;text-align:left;vertical-align:top}
+th{background:var(--panel);font-weight:600}
+tr:nth-child(even) td{background:#FCFBF8}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+code{font-family:"SFMono-Regular",Consolas,monospace;background:#F1EFE8;padding:1px 5px;border-radius:4px;font-size:13px}
+.fig{margin:22px 0;text-align:center}
+.fig svg{max-width:100%;height:auto;background:#FFFFFF;border:1px solid var(--line);border-radius:10px}
+.fig .cap{font-size:13px;color:var(--sub);margin-top:9px;line-height:1.6}
+.tag{display:inline-block;font-size:12px;padding:2px 9px;border-radius:20px;margin-right:6px;background:var(--purple-bg);color:#3C3489}
+.tag.b{background:var(--blue-bg);color:#0C447C}
+.tag.a{background:var(--amber-bg);color:#633806}
+.tag.g{background:var(--green-bg);color:#27500A}
+.tag.r{background:var(--red-bg);color:#791F1F}
+.abs{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 22px;margin:18px 0}
+.abs .h{font-size:13px;font-weight:600;color:var(--sub);letter-spacing:1px;margin-bottom:8px}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:16px 0}
+.kv div{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:13.5px}
+.kv b{display:block;font-size:12px;color:var(--sub);font-weight:600;margin-bottom:2px}
+footer{margin-top:50px;padding-top:18px;border-top:1px solid var(--line);font-size:12.5px;color:var(--sub);line-height:1.9}
+.ref{font-size:13px;color:var(--sub);line-height:1.75}
+.ref div{margin:4px 0;padding-left:26px;text-indent:-26px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+<h1>基于非线性观测器的表贴式永磁同步电机无位置传感器控制
+<small>Sensorless Control of Surface-Mount Permanent-Magnet Synchronous Motors Based on a Nonlinear Observer</small>
+</h1>
+<div class="meta">
+<b>作者：</b>Junggi Lee、Jinseok Hong、Kwanghee Nam（POSTECH，韩国）<br>
+Romeo Ortega（LSS/Supelec，法国）、Laurent Praly（École des Mines de Paris，法国）、Alessandro Astolfi（Imperial College London，英国）<br>
+<b>出处：</b>IEEE Transactions on Power Electronics, Vol. 25, No. 2, pp. 290–297, Feb. 2010　DOI: 10.1109/TPEL.2009.2025276<br>
+<b>收稿：</b>2009-01-20　<b>修回：</b>2009-03-30 / 2009-05-15
+</div>
+</header>
+
+<nav>
+<div class="t">目录</div>
+<a href="#abs">摘要</a>
+<a href="#s1">Ⅰ 引言</a>
+<a href="#s2">Ⅱ SPMSM 非线性位置观测器</a>
+<a href="#s3">Ⅲ 转速观测器</a>
+<a href="#s4">Ⅳ 无位置传感器控制</a>
+<a href="#s5">Ⅴ 仿真与实验结果</a>
+<a href="#s6">Ⅵ 结论</a>
+<a href="#s7">译注：工程实现要点</a>
+<a href="#s8">参考文献</a>
+</nav>
+
+<div class="abs" id="abs">
+<div class="h">摘 要</div>
+<p>Ortega 等人近期针对表贴式永磁同步电机（SPMSM）提出了一种非线性观测器。该观测器通过 <i>sin</i>θ 与 <i>cos</i>θ 的估计值来生成位置估计 <i>θ̂</i>。与 Luenberger 型观测器不同，它<b>不需要转速信息</b>，因而消除了由转速估计误差带来的复杂性；而且实现简单。本文通过实验验证了该非线性观测器的性能。为从位置信息中获得转速估计，采用了比例积分（PI）跟踪控制器型的转速估计器。在空载与带载、转速高于 10 r/min 的条件下，结果良好。</p>
+<p style="color:#5F5E5A;font-size:13.5px;margin-bottom:0"><b>关键词：</b>电机驱动；非线性估计；观测器；永磁电机；永磁同步电机</p>
+</div>
+
+<div class="kv">
+<div><b>核心思想</b>把磁链 <i>x</i> = <i>L</i><b>i</b> + ψ<sub>m</sub>[cosθ, sinθ]<sup>T</sup> 当状态，转速从方程中彻底消掉</div>
+<div><b>核心方程</b>ẋ = <b>y</b>（只含可测量），误差注入靠 ψ<sub>m</sub><sup>2</sup> − ‖η(<b>x̂</b>)‖<sup>2</sup></div>
+<div><b>关键优势</b>无需 ω、无需机械模型、无锁相环误差耦合进观测器</div>
+<div><b>关键限制</b>零速不可观；低速要靠 d 轴电流脉冲注入撑住，实测下限 10 r/min</div>
+</div>
+
+<!-- ====================== Ⅰ ====================== -->
+<section id="s1">
+<h2><span class="num">Ⅰ.</span>引言</h2>
+
+<p>永磁同步电机（PMSM）的磁场定向控制需要位置信息。在某些应用中，安装位置传感器是件麻烦事。例如在部分真空泵中，由于密封问题，电机轴无法伸出机壳；在起重机与电梯应用中，电机与变频器之间距离很远，传感器信号的衰减和噪声干扰都很严重；在冰箱、空调等家用设备中，成本约束又阻碍了速度传感器的使用。上述问题推动了 PMSM 无位置传感器算法的发展，已有大量文献发表。</p>
+
+<p>PMSM 的无感技术大致可分为三类：<b>运动电动势（EMF）法、电感法、磁链（linkage）法</b>[2]。Matsui[3] 开创了 PMSM 无感控制领域，其位置与转速更新算法基于由坐标失配引起的电流误差；Ogasawara 与 Akagi[14] 利用转子存在凸极时电感随转子位置变化的特性推导角度估计；Tomita 等[4] 为基于 EMF 的估计器引入了扰动观测器；Corley 与 Lorenz[5] 提出了采用高频电流注入与外差滤波、可在零速运行的无感控制；Aihara 等[6] 把信号注入技术与基于反电动势的位置估计方法结合起来；Nahid‑Mobarakeh 等[8] 研究了测量误差与逆变器不规则性对无感控制性能的影响；Xu 与 Rahman[10]、Liu 等[12]、Chen 等[7] 采用了自适应滑模观测器；Bolognani 等[11] 应用扩展卡尔曼滤波，并给出了噪声协方差矩阵的选取准则；Bianchi 等[24] 比较了两种用于零速转子位置检测的信号注入方法。</p>
+
+<p>公认的看法是：基于反电动势的方法在中高速性能良好，但主要缺点是在静止和低速区表现很差，且对电机固有的转矩脉动与噪声敏感；而采用高频信号注入法，零速满转矩运行是可行的。</p>
+
+<p>Solsona 等[20] 针对 SPMSM 与负载动态使用了非线性观测器配合非线性坐标变换，但其状态量中含转速变量，变换后的方程很复杂。Jansson 等[21] 令 d 轴电流按 q 轴电流成比例注入，以削弱定子电阻变化的影响，并在起动与转速反转中展示了稳定性能。</p>
+
+<p>最近，Ortega 等[17] 建立了 SPMSM 非线性观测器的一些理论性质。我们工作的关键在于采用了电机动态的一种<b>新状态变量表示</b>[18]：所提出的观测器以磁链作为新的状态变量，从而消除了对转速的依赖。[17] 中观测器的主要价值在于其简单性，这使它成为实际实现的合适候选。本文构建了带该非线性观测器的无感控制器，并验证了它的实用价值。</p>
+</section>
+
+<!-- ====================== Ⅱ ====================== -->
+<section id="s2">
+<h2><span class="num">Ⅱ.</span>SPMSM 的非线性位置观测器</h2>
+
+<p>图 1 给出了磁通呈正弦分布的 PMSM 示意图。图中 d–q 轴表示同步参考坐标系，α–β 轴表示静止参考坐标系；注意 d 轴由 α 轴旋转角度 <i>θ<sub>r</sub></i> 得到。</p>
+
+<div class="fig">
+<svg viewBox="0 0 700 310" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="ar" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 z" fill="#5F5E5A"/>
+    </marker>
+    <marker id="arP" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 z" fill="#534AB7"/>
+    </marker>
+    <marker id="arB" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 z" fill="#185FA5"/>
+    </marker>
+  </defs>
+  <g fill="none" stroke="#E6E4DC" stroke-width="1">
+    <circle cx="240" cy="160" r="80"/>
+  </g>
+  <circle cx="240" cy="160" r="80" fill="#F7F6F1" stroke="#C6C4BA" stroke-width="1.5"/>
+  <!-- rotor magnet -->
+  <rect x="196" y="139" width="88" height="42" rx="6" fill="#DCE9F8" stroke="#185FA5" stroke-width="1.5"/>
+  <text x="240" y="165" font-size="11.5" fill="#0C447C" text-anchor="middle" font-family="sans-serif">永磁体</text>
+  <!-- phase winding -->
+  <g stroke="#534AB7" stroke-width="2.2" fill="none">
+    <path d="M306,160 L268,160" marker-end="url(#arP)"/>
+  </g>
+  <!-- axes -->
+  <path d="M240,160 L392,160" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#ar)"/>
+  <path d="M240,160 L240,52" stroke="#5F5E5A" stroke-width="1.4" marker-end="url(#ar)"/>
+  <path d="M240,160 L340,84" stroke="#534AB7" stroke-width="2.4" marker-end="url(#arP)"/>
+  <!-- angle arc -->
+  <path d="M300,160 A60,60 0 0 0 288,118" fill="none" stroke="#A32D2D" stroke-width="1.6"/>
+  <text x="303" y="140" font-size="13" fill="#A32D2D" font-family="serif" font-style="italic">θ<tspan font-size="9.5">r</tspan></text>
+  <!-- axis labels -->
+  <text x="398" y="165" font-size="14" fill="#2C2C2A" font-family="serif" font-style="italic">α</text>
+  <text x="344" y="79" font-size="14" fill="#534AB7" font-family="serif" font-style="italic">d</text>
+  <text x="248" y="58" font-size="14" fill="#2C2C2A" font-family="serif" font-style="italic">β</text>
+  <text x="222" y="96" font-size="14" fill="#2C2C2A" font-family="serif" font-style="italic">q</text>
+  <!-- right side legend -->
+  <g font-family="sans-serif" font-size="11.5" fill="#5F5E5A">
+    <text x="400" y="86">α–β：静止坐标系</text>
+    <text x="400" y="110">d–q：同步坐标系</text>
+    <text x="400" y="134">θ = (P/2)θ<tspan font-size="9">r</tspan>　ω = (P/2)dθ<tspan font-size="9">r</tspan>/dt</text>
+    <text x="400" y="158">P：极数　θ<tspan font-size="9">r</tspan>：机械角</text>
+    <text x="400" y="182">已知：i<tspan font-size="9" dy="2">αβ</tspan><tspan font-size="11.5" dy="-2">、v</tspan><tspan font-size="9" dy="2">αβ</tspan></text>
+    <text x="400" y="206" fill="#A32D2D">未知：θ、ω（无传感器）</text>
+  </g>
+</svg>
+<div class="cap">图 1（复现）　PMSM 示意图。α–β 为静止坐标系，d–q 为同步坐标系；d 轴由 α 轴转过机械角 θ<sub>r</sub>，对应电角度 θ = (P/2)θ<sub>r</sub>。SPMSM 的 d、q 轴电感相同，因此 <i>L</i> 与角度无关——这是全篇推导成立的前提。</div>
+</div>
+
+<p>在静止 α–β 坐标系下，SPMSM 的动态方程为</p>
+
+<div class="eq"><i>L</i> <span class="m"><span class="top">d<b>i</b><sub>αβ</sub></span><span class="bot">d<i>t</i></span></span> = −<i>R</i><sub>s</sub><b>i</b><sub>αβ</sub> + ωψ<sub>m</sub> <span style="display:inline-block;vertical-align:middle;border-left:1.6px solid #2C2C2A;border-right:1.6px solid #2C2C2A;padding:1px 8px;margin:0 4px;line-height:1.4">sin <i>θ</i><br>−cos <i>θ</i></span> + <b>v</b><sub>αβ</sub><span class="n">(1)</span></div>
+
+<div class="eq"><i>T</i><sub>e</sub> = <span class="m"><span class="top">3<i>P</i></span><span class="bot">4</span></span> ψ<sub>m</sub> (<i>i</i><sub>α</sub> cos <i>θ</i> − <i>i</i><sub>β</sub> sin <i>θ</i>)<span class="n">(2)</span></div>
+
+<p>其中 <b>i</b><sub>αβ</sub> = [<i>i</i><sub>α</sub>, <i>i</i><sub>β</sub>]<sup>T</sup> 为定子电流，<b>v</b><sub>αβ</sub> = [<i>v</i><sub>α</sub>, <i>v</i><sub>β</sub>]<sup>T</sup> 为电机端电压，θ = (<i>P</i>/2)θ<sub>r</sub>，ω = (<i>P</i>/2)(d/d<i>t</i>)θ<sub>r</sub>，<i>R</i><sub>s</sub> 为定子电阻，<i>L</i> 为定子电感，ψ<sub>m</sub> 为永磁磁链，<i>T</i><sub>e</sub> 为电磁转矩，<i>P</i> 为极数。</p>
+
+<p>设 <i>r</i><sub>s</sub>、<i>l</i><sub>s</sub> 分别为相电阻与相电感，则有 <i>R</i><sub>s</sub> = (3/2)<i>r</i><sub>s</sub>、<i>L</i> = (3/2)<i>l</i><sub>s</sub>。另外，由于所研究的电机是 SPMSM，d 轴与 q 轴电感相同，因此 <i>L</i> 与角度 θ 无关。</p>
+
+<p><b>可测量假设：</b>只有电流 <b>i</b><sub>αβ</sub> 可测，电压 <b>v</b><sub>αβ</sub> 已知；由于没有位置／转速传感器，角度 θ 与转速 ω 均为未知。</p>
+
+<h3>A. 位置观测器的构造</h3>
+
+<p>本文采用 Ortega 等[17] 为 SPMSM 提出的非线性位置观测器。鉴于其简单性，也为便于参考，这里重复其构造过程。首先定义一个新的状态变量</p>
+
+<div class="eq"><b>x</b> = <i>L</i> <b>i</b><sub>αβ</sub> + ψ<sub>m</sub> <span style="display:inline-block;vertical-align:middle;border-left:1.6px solid #2C2C2A;border-right:1.6px solid #2C2C2A;padding:1px 8px;margin:0 4px;line-height:1.4">cos <i>θ</i><br>sin <i>θ</i></span><span class="n">(3)</span></div>
+
+<p>令</p>
+
+<div class="eq"><b>y</b> ≡ −<i>R</i><sub>s</sub><b>i</b><sub>αβ</sub> + <b>v</b><sub>αβ</sub><span class="n">(4)</span></div>
+
+<p>注意 <b>y</b> 不含任何未知项，因而可用于“测量”。于是由 (1)、(3)、(4) 可得</p>
+
+<div class="eq">ẋ = <i>L</i> <b>i̇</b><sub>αβ</sub> − ωψ<sub>m</sub> <span style="display:inline-block;vertical-align:middle;border-left:1.6px solid #2C2C2A;border-right:1.6px solid #2C2C2A;padding:1px 8px;margin:0 4px;line-height:1.4">sin <i>θ</i><br>−cos <i>θ</i></span> = <b>y</b><span class="n">(5)</span></div>
+
+<div class="note b">
+<span class="h">这一步为什么漂亮</span>
+(3) 式对时间求导，第二项的导数正好是 −ωψ<sub>m</sub>[sinθ, −cosθ]<sup>T</sup>，与 (1) 式里的反电动势项<b>完全抵消</b>。于是电流动态被化简成最简形式 <b>ẋ</b> = <b>y</b>：左边一个纯积分器，右边全是可测量。转速 ω 就此从状态方程中消失——这正是该观测器不需要转速的根本原因。
+</div>
+
+<p>为构造非线性观测器，定义向量函数 η : ℝ² → ℝ² 为</p>
+
+<div class="eq">η(<b>x</b>) = <b>x</b> − <i>L</i> <b>i</b><sub>αβ</sub><span class="n">(6)</span></div>
+
+<p>由 (3) 式，其欧氏范数满足</p>
+
+<div class="eq">‖η(<b>x</b>)‖² = ψ<sub>m</sub>²<span class="n">(7)</span></div>
+
+<p>考虑如下非线性观测器：</p>
+
+<div class="eq">ẋ̂ = <b>y</b> + <span class="m"><span class="top">γ</span><span class="bot">2</span></span> η(<b>x̂</b>) [ ψ<sub>m</sub>² − ‖η(<b>x̂</b>)‖² ]<span class="n">(8)</span></div>
+
+<p>其中 <b>x̂</b> ∈ ℝ² 为观测器状态变量，γ &gt; 0 为观测器增益。注意 ψ<sub>m</sub>² − ‖η(<b>x̂</b>)‖² 是 η(<b>x̂</b>) 到半径为 ψ<sub>m</sub> 的圆之间的“距离平方”，该差值被用作驱动项，迫使估计误差趋于零。</p>
+
+<div class="fig">
+<svg viewBox="0 0 640 320" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="a2" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 z" fill="#534AB7"/>
+    </marker>
+    <marker id="a3" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 z" fill="#A32D2D"/>
+    </marker>
+    <marker id="a4" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto">
+      <path d="M0,0 L7,3 L0,6 z" fill="#3B6D11"/>
+    </marker>
+  </defs>
+  <g stroke="#F1EFE8" stroke-width="1">
+    <path d="M70,310 H600 M70,310 V34"/>
+  </g>
+  <text x="600" y="326" font-size="12" fill="#8A8880" font-family="serif" font-style="italic">x<tspan font-size="9" dy="3">1</tspan></text>
+  <text x="64" y="30" font-size="12" fill="#8A8880" font-family="serif" font-style="italic">x<tspan font-size="9" dy="3">2</tspan></text>
+  <!-- true circle -->
+  <circle cx="230" cy="170" r="98" fill="none" stroke="#534AB7" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="230" y="52" font-size="12.5" fill="#534AB7" text-anchor="middle" font-family="sans-serif">真值约束：‖η(x)‖ = ψ<tspan font-size="9.5" dy="3">m</tspan></text>
+  <!-- true point -->
+  <circle cx="297" cy="103" r="5" fill="#534AB7"/>
+  <text x="306" y="98" font-size="12.5" fill="#534AB7" font-family="sans-serif">x（真值）</text>
+  <!-- estimate point outside -->
+  <circle cx="392" cy="120" r="4.5" fill="#A32D2D"/>
+  <text x="400" y="126" font-size="12.5" fill="#A32D2D" font-family="sans-serif">x̂</text>
+  <!-- center -->
+  <circle cx="230" cy="170" r="3.5" fill="#2C2C2A"/>
+  <text x="196" y="192" font-size="11.5" fill="#2C2C2A" font-family="serif" font-style="italic">L<tspan font-style="normal">i</tspan><tspan font-size="9" dy="3">αβ</tspan></text>
+  <!-- vector eta hat -->
+  <path d="M230,170 L389,122" stroke="#A32D2D" stroke-width="2" marker-end="url(#a3)"/>
+  <text x="300" y="152" font-size="12.5" fill="#A32D2D" font-family="serif" font-style="italic">η(x̂)</text>
+  <!-- radius psi_m -->
+  <path d="M230,170 L289,109" stroke="#534AB7" stroke-width="1.6" stroke-dasharray="4 3"/>
+  <text x="246" y="130" font-size="11.5" fill="#534AB7" font-family="sans-serif">ψ<tspan font-size="9" dy="3">m</tspan></text>
+  <!-- correction arrow -->
+  <path d="M382,131 L336,144" stroke="#3B6D11" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#a4)"/>
+  <text x="344" y="168" font-size="11.5" fill="#3B6D11" font-family="sans-serif">驱动方向</text>
+  <!-- right legend -->
+  <g font-family="sans-serif" font-size="12" fill="#5F5E5A">
+    <text x="430" y="86">① 真值 x 必然落在以 L<tspan font-size="9" dy="3">i</tspan><tspan font-size="9">αβ</tspan> 为圆心、</text>
+    <text x="444" y="108">半径 ψ<tspan font-size="9" dy="3">m</tspan> 的圆上（由 (3) 式）</text>
+    <text x="430" y="140">② 观测器只需把 x̂ 推回这个圆</text>
+    <text x="430" y="162">③ 推回的方向就是 η(x̂)，强度正比于</text>
+    <text x="444" y="184">半径平方误差 ψ<tspan font-size="9" dy="3">m</tspan><tspan font-size="12">² − ‖η(x̂)‖²</tspan></text>
+  </g>
+  <text x="70" y="300" font-size="12" fill="#A32D2D" font-family="sans-serif">角度只取决于 x̂ 相对圆心的方位；半径只用来做标量增益。</text>
+</svg>
+<div class="cap">图 A（译注补充）　观测器的几何解释。<b>x</b> 被约束在圆心 <i>L</i><b>i</b><sub>αβ</sub>、半径 ψ<sub>m</sub> 的圆上；(8) 式用“半径平方误差”作为标量，沿 η 方向把 <b>x̂</b> 推回这个圆。角度信息全部包含在<b>圆的相角</b>里，半径只用来做误差反馈。</div>
+</div>
+
+<p>由 <b>x</b> 出发，可用如下方式重构 θ。首先由 (3) 式得</p>
+
+<div class="eq"><span class="m"><span class="top">1</span><span class="bot">ψ<sub>m</sub></span></span> (<b>x</b> − <i>L</i> <b>i</b><sub>αβ</sub>) = <span style="display:inline-block;vertical-align:middle;border-left:1.6px solid #2C2C2A;border-right:1.6px solid #2C2C2A;padding:1px 8px;margin:0 4px;line-height:1.4">cos <i>θ</i><br>sin <i>θ</i></span></div>
+
+<p>因此，定义</p>
+
+<div class="eq"><span style="display:inline-block;vertical-align:middle;border-left:1.6px solid #2C2C2A;border-right:1.6px solid #2C2C2A;padding:1px 8px;margin:0 4px;line-height:1.4">cos <i>θ̂</i><br>sin <i>θ̂</i></span> ≡ <span class="m"><span class="top">1</span><span class="bot">ψ<sub>m</sub></span></span> (<b>x̂</b> − <i>L</i> <b>i</b><sub>αβ</sub>)</div>
+
+<p>即可得到</p>
+
+<div class="eq"><i>θ̂</i> = tan<sup>−1</sup> <span class="m"><span class="top"><i>x̂</i><sub>2</sub> − <i>L i</i><sub>β</sub></span><span class="bot"><i>x̂</i><sub>1</sub> − <i>L i</i><sub>α</sub></span></span><span class="n">(9)</span></div>
+
+<p>其中 <i>θ̂</i> 为 θ 的估计值。注意即使分母接近零，反正切函数也不敏感（四象限反正切，即 <code>atan2</code>）。</p>
+
+<div class="note a">
+<span class="h">译注：写法与实际实现的差别</span>
+原文写作 tan<sup>−1</sup>，但 <b>必须按四象限实现</b>（<code>atan2(x̂₂−Li_β, x̂₁−Li_α)</code>），否则角度只能覆盖 ±90°，转子过零时会跳变 180°。另外，<b>范数不必等于 ψ<sub>m</sub></b>：即使 ‖η(<b>x̂</b>)‖ 尚未收敛到 ψ<sub>m</sub>，只要方向正确，<code>atan2</code> 给出的角度就是可用的。这也是该观测器“能先用起来、再收敛”的原因。
+</div>
+
+<p><b>误差动态。</b>定义观测误差 <b>x̃</b> = <b>x̂</b> − <b>x</b>。由 (3)–(8) 可得误差动态</p>
+
+<div class="eq">ẋ̃ = −γ <i>a</i>(<b>x̃</b>, <i>t</i>) { <b>x̃</b> + ψ<sub>m</sub> <span style="display:inline-block;vertical-align:middle;border-left:1.6px solid #2C2C2A;border-right:1.6px solid #2C2C2A;padding:1px 8px;margin:0 4px;line-height:1.4">cos <i>θ</i>(<i>t</i>)<br>sin <i>θ</i>(<i>t</i>)</span> }<br>
+<i>a</i>(<b>x̃</b>, <i>t</i>) = ½‖<b>x̃</b>‖² + ψ<sub>m</sub>[ <i>x̃</i><sub>1</sub> cos <i>θ</i>(<i>t</i>) + <i>x̃</i><sub>2</sub> sin <i>θ</i>(<i>t</i>) ]<span class="n">(10)</span></div>
+
+<p>文献[17] 证明 (10) 式满足如下稳定性性质：</p>
+
+<div class="note p">
+<span class="h">P1（全局稳定性）</span>
+对任意转速，圆盘 { <b>x̃</b> ∈ ℝ² | ‖<b>x̃</b>‖ ≤ 2ψ<sub>m</sub> } 是全局吸引的。即 (10) 的所有轨迹都会收敛到该圆盘内。
+</div>
+
+<div class="note p">
+<span class="h">P2（持续激励下的局部稳定性）</span>
+若存在常数 <i>T</i>, Δ &gt; 0 使得
+<span style="display:inline-block;vertical-align:middle;margin:2px 6px">
+(1/<i>T</i>) ∫<sub><i>t</i></sub><sup><i>t</i>+<i>T</i></sup> ω²(<i>s</i>) d<i>s</i> ≥ Δ
+</span>
+则 (10) 式的零平衡点是<b>局部指数稳定</b>的。
+</div>
+
+<div class="note p">
+<span class="h">P3（常速情形）</span>
+若转速恒定且满足 |ω| &gt; (1/4)·γ·ψ<sub>m</sub>²，则原点是 (10) 的唯一平衡点，且是<b>全局渐近稳定</b>的。<sup>1</sup>
+</div>
+
+<p style="font-size:13px;color:#5F5E5A">　<sup>1</sup> 注意该下界中出现了自由选取的自适应增益 γ。</p>
+
+<h4>三点评注（Remarks）</h4>
+
+<div class="note b">
+<span class="h">Remark 1：零速不可观</span>
+[17] 还证明了：<b>在零速时，向量 x 是不可观的</b>，因此不可能用观测器重构位置；此时应尝试其他技术，例如信号注入。
+</div>
+
+<div class="note b">
+<span class="h">Remark 2：不需要转速</span>
+观测器 (8) 不需要转速信息，这是很强的优势。通常 Luenberger 型观测器在不知道 ω 时无法构造（参见[8]、[9]）。
+</div>
+
+<div class="note b">
+<span class="h">Remark 3：与 Solsona 型观测器的区别</span>
+[20] 中使用了类似的非线性观测器，但其状态变量 <b>z 不含电流变量</b>，而是<b>含有转速 ω</b>。于是模型包含机械动态，从而依赖负载特性，完整描述相当复杂。本文只处理电机模型：状态 <b>x</b> 不含 ω，因此原始电机动态 (2) 被简洁地变换成 (5) 这种简单形式。
+</div>
+
+<p>如果没有角度误差，则 ψ<sub>m</sub>² = ‖η(<b>x̂</b>)‖²。差值 ψ<sub>m</sub>² − ‖η(<b>x̂</b>)‖² 被用作驱动项，迫使误差消失。</p>
+</section>
+
+<!-- ====================== Ⅲ ====================== -->
+<section id="s3">
+<h2><span class="num">Ⅲ.</span>转速观测器</h2>
+
+<p>为了构造转速控制器，或为了补偿交叉耦合电压 ω<i>Li</i><sub>d</sub> 与 ω<i>Li</i><sub>q</sub>，都需要估计转速。然而，<b>不宜通过对位置估计做数值微分来获得转速</b>（会放大噪声）。我们改用如下跟踪控制器型转速估计器[19]：</p>
+
+<div class="eq">ż<sub>1</sub> = <i>K</i><sub>p</sub>(<i>θ̂</i> − <i>z</i><sub>1</sub>) + <i>K</i><sub>i</sub> <i>z</i><sub>2</sub><span class="n">(11)</span></div>
+<div class="eq">ż<sub>2</sub> = <i>θ̂</i> − <i>z</i><sub>1</sub><span class="n">(12)</span></div>
+<div class="eq"><i>ω̂</i> = <i>K</i><sub>p</sub>(<i>θ̂</i> − <i>z</i><sub>1</sub>) + <i>K</i><sub>i</sub> <i>z</i><sub>2</sub><span class="n">(13)</span></div>
+
+<p>其中 <i>K</i><sub>p</sub>、<i>K</i><sub>i</sub> 分别为比例、积分增益，其框图见图 2。通过选择合适的 PI 增益（<i>K</i><sub>p</sub>、<i>K</i><sub>i</sub>），可把环路带宽做得很宽。于是只要 <i>θ̂</i> 的变化相对于环路带宽不算快，<i>z</i><sub>1</sub> 就会跟踪 <i>θ̂</i>。由于 <i>z</i><sub>1</sub> ≈ <i>θ̂</i>，积分环节（1/<i>s</i>）之前的节点值即代表转速估计 <i>ω̂</i>。类似 PLL 型转速估计器的应用研究见[22]、[23]。</p>
+
+<div class="fig">
+<svg viewBox="0 0 660 260" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="b1" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 z" fill="#5F5E5A"/></marker>
+  </defs>
+  <g font-family="sans-serif">
+    <!-- input -->
+    <text x="14" y="118" font-size="13" fill="#2C2C2A" font-family="serif" font-style="italic">θ̂</text>
+    <path d="M34,113 H74" stroke="#5F5E5A" stroke-width="1.6" marker-end="url(#b1)"/>
+    <!-- sum -->
+    <circle cx="98" cy="113" r="20" fill="#EEEDFE" stroke="#534AB7" stroke-width="1.6"/>
+    <text x="98" y="119" font-size="15" fill="#3C3489" text-anchor="middle">+</text>
+    <text x="86" y="104" font-size="12" fill="#A32D2D">−</text>
+    <path d="M118,113 H166" stroke="#5F5E5A" stroke-width="1.6" marker-end="url(#b1)"/>
+    <!-- Kp -->
+    <rect x="168" y="90" width="66" height="46" rx="6" fill="#E6F1FB" stroke="#185FA5" stroke-width="1.5"/>
+    <text x="201" y="119" font-size="13.5" fill="#0C447C" text-anchor="middle" font-family="serif" font-style="italic">K</text>
+    <text x="214" y="123" font-size="9.5" fill="#0C447C" font-family="sans-serif">p</text>
+    <path d="M234,113 H286" stroke="#5F5E5A" stroke-width="1.6" marker-end="url(#b1)"/>
+    <circle cx="308" cy="113" r="18" fill="#EEEDFE" stroke="#534AB7" stroke-width="1.6"/>
+    <text x="308" y="119" font-size="14" fill="#3C3489" text-anchor="middle">+</text>
+    <path d="M326,113 H420" stroke="#5F5E5A" stroke-width="1.6" marker-end="url(#b1)"/>
+    <text x="430" y="118" font-size="13" fill="#2C2C2A" font-family="serif" font-style="italic">ω̂</text>
+    <!-- node label -->
+    <circle cx="368" cy="113" r="3.6" fill="#2C2C2A"/>
+    <text x="352" y="136" font-size="11.5" fill="#5F5E5A">求和点即是 ω̂</text>
+    <!-- Kp* to sum -->
+    <path d="M336,113 H308" stroke="#5F5E5A" stroke-width="1.6"/>
+    <!-- Ki branch -->
+    <path d="M132,113 V190 H186" stroke="#5F5E5A" stroke-width="1.6" fill="none"/>
+    <rect x="188" y="167" width="66" height="46" rx="6" fill="#EAF3DE" stroke="#3B6D11" stroke-width="1.5"/>
+    <text x="221" y="196" font-size="13.5" fill="#27500A" text-anchor="middle" font-family="serif" font-style="italic">K</text>
+    <text x="234" y="200" font-size="9.5" fill="#27500A" font-family="sans-serif">i</text>
+    <path d="M254,190 H360" stroke="#5F5E5A" stroke-width="1.6" marker-end="url(#b1)"/>
+    <rect x="362" y="167" width="66" height="46" rx="6" fill="#F1EFE8" stroke="#8A8880" stroke-width="1.5"/>
+    <text x="395" y="196" font-size="13" fill="#2C2C2A" text-anchor="middle" font-family="serif">1/<tspan font-style="italic">s</tspan></text>
+    <path d="M428,190 V128" stroke="#5F5E5A" stroke-width="1.6" fill="none" marker-end="url(#b1)"/>
+    <!-- z2 label -->
+    <text x="440" y="196" font-size="12" fill="#5F5E5A" font-family="serif" font-style="italic">z<tspan font-size="9.5" font-style="normal">2</tspan></text>
+    <!-- feedback z1 loop to sum -->
+    <path d="M368,205 V232 H98 V133" stroke="#A32D2D" stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#b1)"/>
+    <text x="200" y="248" font-size="12" fill="#A32D2D" font-family="serif" font-style="italic">z<tspan font-size="9.5" font-style="normal">1</tspan></text>
+    <text x="14" y="40" font-size="12.5" fill="#5F5E5A">PI 跟踪型转速估计器（等效为二阶 PLL）</text>
+    <text x="14" y="60" font-size="11.5" fill="#8A8880">积分器把“角度误差”积成“转速”，比例项提供阻尼</text>
+  </g>
+</svg>
+<div class="cap">图 2（复现）　利用位置估计 <i>θ̂</i> 构造转速观测器。注意 <i>ω̂</i> 取自 PI 输出端，而非对 <i>θ̂</i> 直接求导。</div>
+</div>
+</section>
+
+<!-- ====================== Ⅳ ====================== -->
+<section id="s4">
+<h2><span class="num">Ⅳ.</span>无位置传感器控制</h2>
+
+<p>SPMSM 在同步坐标系下的动态模型为</p>
+
+<div class="eq"><i>L</i> <i>i̇</i><sub>d</sub><sup>e</sup> = −<i>R</i><sub>s</sub> <i>i</i><sub>d</sub><sup>e</sup> + ω<i>L</i> <i>i</i><sub>q</sub><sup>e</sup> + <i>v</i><sub>d</sub><sup>e</sup><span class="n">(14)</span></div>
+<div class="eq"><i>L</i> <i>i̇</i><sub>q</sub><sup>e</sup> = −<i>R</i><sub>s</sub> <i>i</i><sub>q</sub><sup>e</sup> − ω<i>L</i> <i>i</i><sub>d</sub><sup>e</sup> − ωψ<sub>m</sub> + <i>v</i><sub>q</sub><sup>e</sup><span class="n">(15)</span></div>
+
+<p>其中上标“e”表示同步坐标系下的变量。含非线性观测器的 SPMSM 无感控制框图见图 3。非线性观测器输出角度估计 <i>θ̂</i>，据此建立磁场定向控制；d、q 轴电流控制采用常规 PI 控制器，并配合解耦项与反电动势补偿；转速控制器使用转速估计器给出的 <i>ω̂</i>。</p>
+
+<div class="fig">
+<svg viewBox="0 0 680 400" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="c1" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 z" fill="#5F5E5A"/></marker>
+  </defs>
+  <g font-family="sans-serif" font-size="12" fill="#2C2C2A">
+    <!-- speed ref -->
+    <text x="12" y="66" font-size="12.5" font-family="serif" font-style="italic">ω*</text>
+    <path d="M32,61 H60" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#c1)"/>
+    <circle cx="82" cy="61" r="16" fill="#EEEDFE" stroke="#534AB7" stroke-width="1.5"/>
+    <text x="82" y="66" font-size="13" fill="#3C3489" text-anchor="middle">+</text>
+    <path d="M98,61 H130" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#c1)"/>
+    <!-- speed PI -->
+    <rect x="132" y="36" width="72" height="50" rx="6" fill="#E6F1FB" stroke="#185FA5" stroke-width="1.5"/>
+    <text x="168" y="57" font-size="11.5" fill="#0C447C" text-anchor="middle">转速 PI</text>
+    <text x="168" y="73" font-size="10.5" fill="#0C447C" text-anchor="middle">+ 限幅</text>
+    <path d="M204,61 H240" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#c1)"/>
+    <!-- iq ref -->
+    <text x="212" y="52" font-size="11" fill="#5F5E5A" font-family="serif" font-style="italic">i<tspan font-size="9" font-style="normal" dy="2">q</tspan><tspan font-size="11" dy="-2">*</tspan></text>
+    <!-- id ref -->
+    <text x="132" y="128" font-size="12.5" font-family="serif" font-style="italic">i<tspan font-size="9.5" font-family="sans-serif" font-style="normal" dy="3">d</tspan><tspan font-size="12.5" dy="-3">*</tspan></text>
+    <path d="M158,123 H240" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#c1)"/>
+    <!-- current PI block -->
+    <rect x="242" y="30" width="86" height="150" rx="8" fill="#FAEEDA" stroke="#854F0B" stroke-width="1.5"/>
+    <text x="285" y="86" font-size="11.5" fill="#633806" text-anchor="middle">电流 PI</text>
+    <text x="285" y="105" font-size="10.5" fill="#633806" text-anchor="middle">解耦 +</text>
+    <text x="285" y="120" font-size="10.5" fill="#633806" text-anchor="middle">反电动势补偿</text>
+    <!-- dq->ab -->
+    <path d="M328,105 H362" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#c1)"/>
+    <rect x="364" y="82" width="74" height="46" rx="6" fill="#F1EFE8" stroke="#8A8880" stroke-width="1.5"/>
+    <text x="401" y="103" font-size="11" fill="#2C2C2A" text-anchor="middle">2r→2s</text>
+    <text x="401" y="119" font-size="10" fill="#5F5E5A" text-anchor="middle">用 θ̂ 变换</text>
+    <!-- inverter -->
+    <path d="M438,105 H470" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#c1)"/>
+    <rect x="472" y="72" width="76" height="66" rx="6" fill="#FCEBEB" stroke="#A32D2D" stroke-width="1.5"/>
+    <text x="510" y="102" font-size="11.5" fill="#791F1F" text-anchor="middle">PWM</text>
+    <text x="510" y="118" font-size="11.5" fill="#791F1F" text-anchor="middle">逆变器</text>
+    <!-- motor -->
+    <path d="M548,105 H580" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#c1)"/>
+    <circle cx="608" cy="105" r="26" fill="#F7F6F1" stroke="#2C2C2A" stroke-width="1.6"/>
+    <text x="608" y="110" font-size="12" text-anchor="middle" font-family="serif" font-style="italic">M</text>
+    <!-- feedback current -->
+    <path d="M594,131 V240 H300 V182" stroke="#5F5E5A" stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#c1)"/>
+    <text x="470" y="226" font-size="11" fill="#5F5E5A">i<tspan font-size="9" dy="2">αβ</tspan><tspan font-size="11" dy="-2">（3s→2s）</tspan></text>
+    <!-- nonlinear observer -->
+    <rect x="196" y="280" width="228" height="76" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="2"/>
+    <text x="310" y="305" font-size="12.5" fill="#3C3489" text-anchor="middle" font-weight="600">非线性磁链观测器（8）</text>
+    <text x="310" y="325" font-size="10.5" fill="#3C3489" text-anchor="middle">ẋ̂ = y + (γ/2)·η(x̂)·[ψ<tspan font-size="8.5" dy="2">m</tspan><tspan font-size="10.5" dy="-2">² − ‖η(x̂)‖²]</tspan></text>
+    <text x="310" y="344" font-size="10.5" fill="#3C3489" text-anchor="middle">不需要 ω，也不需要机械模型</text>
+    <!-- v input to observer -->
+    <path d="M510,138 V268 H430" stroke="#3B6D11" stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#c1)"/>
+    <text x="518" y="212" font-size="10.5" fill="#3B6D11">v<tspan font-size="9" dy="2">αβ</tspan><tspan font-size="10.5" dy="-2">（电压指令）</tspan></text>
+    <!-- theta hat to transform -->
+    <path d="M380,280 V246 H401 V132" stroke="#534AB7" stroke-width="1.6" fill="none" marker-end="url(#c1)"/>
+    <text x="408" y="196" font-size="12.5" fill="#534AB7" font-family="serif" font-style="italic">θ̂</text>
+    <!-- speed estimator -->
+    <rect x="60" y="280" width="118" height="76" rx="8" fill="#EAF3DE" stroke="#3B6D11" stroke-width="1.6"/>
+    <text x="119" y="305" font-size="11.5" fill="#27500A" text-anchor="middle" font-weight="600">转速估计器</text>
+    <text x="119" y="322" font-size="10.5" fill="#27500A" text-anchor="middle">PI 跟踪（11)–(13)</text>
+    <text x="119" y="340" font-size="10.5" fill="#27500A" text-anchor="middle">输出 ω̂</text>
+    <path d="M196,318 H178" stroke="#534AB7" stroke-width="1.5" fill="none" marker-end="url(#c1)"/>
+    <path d="M60,300 H40 V61 H66" stroke="#3B6D11" stroke-width="1.5" fill="none" stroke-dasharray="6 4" marker-end="url(#c1)"/>
+    <text x="20" y="200" font-size="11" fill="#3B6D11" font-family="serif" font-style="italic" transform="rotate(-90 20 200)">ω̂ 反馈</text>
+
+  </g>
+</svg>
+<div class="cap">图 3（复现，示意）　带非线性观测器与转速估计器的整体无感控制框图。角度 <i>θ̂</i> 一路供坐标变换，一路供转速估计器；<i>ω̂</i> 回馈给转速环与解耦项。低速区叠加到 <i>i</i><sub>d</sub><sup>*</sup> 上的 d 轴电流脉冲（200 Hz／50 V 峰值／0.2 ms 脉宽，|ω| &gt; 100 r/min 时关闭）为清晰起见未在图中画出。</div>
+</div>
+
+<p>Jansson 等[21] 指出，注入 d 轴电流可增强无感系统对 <i>R</i><sub>s</sub> 变化的鲁棒性，他们让 d 轴电流按 q 轴电流成比例注入。而本文的做法是<b>在低速区注入 d 轴电流脉冲</b>。为产生此类电流脉冲，施加的是<b>电压脉冲序列</b>（见图 3）。本实验中脉冲频率 200 Hz、峰值 50 V、脉冲占空时间（脉宽）0.2 ms。注意当 |ω| &gt; 100 r/min 时不再注入任何 d 轴电流。</p>
+
+<div class="note g">
+<span class="h">为什么注入 i<sub>d</sub> 脉冲能帮上忙</span>
+观测器用到的 <b>y</b> = −<i>R</i><sub>s</sub><b>i</b><sub>αβ</sub> + <b>v</b><sub>αβ</sub>，其中的 <i>R</i><sub>s</sub> 是“标称值”。当实际电阻因温升变大而模型值偏小，误差就成了 <b>y</b> 上的一个<b>直流偏置</b>，等价于观测器在积分一个有偏的量，角度会持续偏移。注入 <i>i</i><sub>d</sub> 脉冲的作用是让电流在 d 轴方向“主动制造”一个已知激励，使 <i>R</i><sub>s</sub> 误差造成的电压偏差在平均意义上被抵消／被辨识，从而在低速时把角度误差压住。原文只在 |ω| &lt; 100 r/min 时启用，也是因为它会带来额外损耗与转矩脉动。
+</div>
+</section>
+
+<!-- ====================== Ⅴ ====================== -->
+<section id="s5">
+<h2><span class="num">Ⅴ.</span>仿真与实验结果</h2>
+
+<p>仿真在 MATLAB/Simulink 中进行，电机参数见表 1。图 4(a) 给出转速指令 <i>ω</i><sub>r</sub><sup>*</sup> 与轴转速 <i>ω</i><sub>r</sub>：转速控制块中设置了转矩限幅与弱磁。除转速变化引起的惯性负载外，还施加了额外的负载转矩，如图 4(b) 所示。即使在负载转矩阶跃变化下，转速响应看起来也令人满意。图 4(c)、(d) 为展开时间尺度下的估计值 sin<i>θ̂</i>、cos<i>θ̂</i> 与 <i>θ̂</i>：经过暂态段后表现出良好的跟踪性能。</p>
+
+<h3>表 1　仿真与实验用 SPMSM 参数</h3>
+<table>
+<tr><th>参数 [单位]</th><th class="num">仿真电机</th><th class="num">实验电机</th></tr>
+<tr><td>直流母线电压输入 [V]</td><td class="num">240</td><td class="num">200</td></tr>
+<tr><td>额定输出功率 [kW]</td><td class="num">40</td><td class="num">0.3</td></tr>
+<tr><td>额定转矩 [N·m]</td><td class="num">180</td><td class="num">3.0</td></tr>
+<tr><td>额定转速 [r/min]</td><td class="num">2200</td><td class="num">1000</td></tr>
+<tr><td>额定相电流 [A]</td><td class="num">216</td><td class="num">3.0</td></tr>
+<tr><td>极数 <i>P</i></td><td class="num">6</td><td class="num">8</td></tr>
+<tr><td>转子磁链 ψ<sub>m</sub> [Wb]</td><td class="num">0.146</td><td class="num">0.11</td></tr>
+<tr><td>开关频率 [kHz]</td><td class="num">8</td><td class="num">8</td></tr>
+<tr><td>定子电感 <i>L</i> [mH]</td><td class="num">0.655</td><td class="num">1.14</td></tr>
+<tr><td>定子电阻 <i>R</i><sub>s</sub> [Ω]</td><td class="num">0.065</td><td class="num">0.675</td></tr>
+<tr><td>观测器增益 γ</td><td class="num">2500</td><td class="num">8000</td></tr>
+</table>
+
+<h3>实验平台</h3>
+<p>实验在对拖（测功机）台架上进行，台架由两台 SPMSM 构成，两轴通过联轴器相连，见图 5(b)。全部非线性观测器与控制算法在一块 TMS320vc33 DSP 板上实现（图 5(a)）。PWM 开关频率设为 8 kHz，死区 2 μs；<b>死区已做补偿</b>，且非线性观测器 (8) 中的 <b>v</b><sub>αβ</sub> 直接使用<b>电压指令值</b>。电流控制算法每 125 μs 执行一次，转速控制环每 1.25 ms 执行一次。</p>
+
+<h3>位置估计精度</h3>
+<p>图 6 给出空载条件下 (a) <i>ω</i><sub>r</sub> = 80 r/min 与 (b) 300 r/min 时的 sin<i>θ̂</i>、cos<i>θ̂</i>、<i>θ̂</i>，并与 6000 脉冲/转编码器实测的真实位置 θ 对比。作为观测器直接输出的三角函数也一并画出。注意 <b>300 r/min 时的位置误差小于 80 r/min 时</b>。图 7(a)、(b) 分别给出 <i>ω</i><sub>r</sub> = 100 与 600 r/min 时施加满载阶跃后的位置估计行为；同样，较高转速下的稳态位置误差更小。</p>
+
+<p>这与理论（P2、P3）一致：转速越高，ω 的持续激励越强、P3 的增益条件越容易满足，观测器收敛越快、稳态误差越小；转速趋零时激励消失，观测进入“不可观”的病态区。</p>
+
+<h3>转速估计与负载扰动</h3>
+<p>图 8(a)、(b) 给出在 <i>ω</i><sub>r</sub> = 100 与 500 r/min 时满载阶跃投入与切除过程中转速估计的变化。图 9(a)、(b) 给出 <i>ω</i><sub>r</sub> = 1000 r/min 时满载投入与切除瞬间的转速估计响应及对应转矩。图 10 给出转速从 <i>ω</i><sub>r</sub> = 100 阶跃到 900 r/min（带满载阶跃）时转速与角度估计的宏观视图。</p>
+
+<h3>低速与零速边界</h3>
+<p>正如理论所预测，<b>转速接近零时系统性能强烈退化</b>。图 11 给出电机起动时的角度估计误差与 d 轴电流曲线；<b>起动过程中没有使用任何额外的起动算法</b>。图 12 给出转速反转（100 → −100 r/min）过程中的角度估计误差：可以看到转速接近零时角度误差大幅振荡，而随着转速建立，角度误差消失。也请注意 <i>i</i><sub>d</sub> 的包络在零速附近围绕零振荡，因为参考坐标系角度不准时该量也被放大。</p>
+
+<p>图 13 展示了 10 r/min（0.01 p.u.）带 1.5 N·m（0.5 p.u.）负载时的稳定性能。图 13(b) 是图 13(a) 中 A 区真实角度与估计角度的局部放大。注意 d 轴电流呈脉冲串形状，同时有非零的 q 轴电流（2.2 A）在产生转矩。</p>
+
+<div class="note a">
+<span class="h">这张图说明了什么</span>
+10 r/min 能跑住，靠的不是观测器本身的能力，而是<b>脉冲注入 + 负载提供阻尼</b>共同兜底的结果：观测器在低速只能给出“方向大致对”的角度，注入让它别漂走，负载转矩让转子不乱转。论文自己也没说可以零速自起动——图 11、图 12 恰恰暴露了这一点。
+</div>
+</section>
+
+<!-- ====================== Ⅵ ====================== -->
+<section id="s6">
+<h2><span class="num">Ⅵ.</span>结论</h2>
+
+<p>所提出的非线性观测器简单，在实际无感应用中性能良好。一般而言，转速 ω 会作为参数出现在观测器中，这是角度 θ 估计的主要障碍；而所提出的观测器不需要转速信息。转速则用 PLL 型 PI 跟踪控制器单独估计。在低速区加入 d 轴电流之后，控制器具有鲁棒性。实验表明：在 10 r/min（0.01 p.u.）带 0.5 p.u. 负载时性能稳定，在额定转速（1000 r/min）满载转矩下也稳定。</p>
+
+<p style="font-size:13.5px;color:#5F5E5A">（致谢：作者感谢匿名审稿人提出的建设性意见，使本文质量得以提高。）</p>
+</section>
+
+<!-- ====================== 译注 ====================== -->
+<section id="s7">
+<h2><span class="num">译注</span>工程实现要点（非原文内容）</h2>
+
+<div class="note p">
+<span class="h">这篇论文的定位</span>
+这是 Ortega 非线性磁链观测器（NFO）的<b>实验验证论文</b>——理论由 [17] 给出，本文负责"能不能在真实驱动器上跑起来、跑多低、哪里会坏"。VESC 等开源驱动器里那颗 “flux observer” 的原始出处就是这里。如果你正在做 SPMSM 无感，这篇是必须打通的一篇。
+</div>
+
+<h3>1. 增益 γ 的量纲与选取</h3>
+<p>由 (8) 式：ψ<sub>m</sub>² − ‖η(<b>x̂</b>)‖² 的量纲是 Wb²，η 是 Wb，故 γ 的量纲为 1/(Wb²·s)。它<b>不能用"rad/s"或"Hz"去类比</b>，换个电机就必须重标定。表中两个电机的 γ 差 3.2 倍（8000 / 2500），而 ψ<sub>m</sub>² 差 1.76 倍，于是 γψ<sub>m</sub>² 的乘积只差约 1.8 倍（96.8 对 53.3）——说明作者实际是按“<b>环路增益</b> γψ<sub>m</sub>² 大致同一量级”来配增益的，而不是按 γ 本身。</p>
+<p>用 P3 条件可做个数量级体检：实验电机 γψ<sub>m</sub>²/4 = 8000 × 0.11² / 4 ≈ 24.2 rad/s（电角速度），除以 <i>P</i>/2 = 4 得 ≈ 6.05 rad/s ≈ 58 r/min（机械）。也就是说 P3 给出的"全局渐近稳定"门槛落在 58 r/min 附近——而实验在 10 r/min 仍能稳定，靠的正是 i<sub>d</sub> 脉冲注入。这说明 <b>P3 是充分条件且相当保守，不要拿它当设计下界去卡</b>。</p>
+
+<h3>2. 起动：观测器自己起不来</h3>
+<p>Remark 1 已经把话说死：零速时 x 不可观。所以工程上必须是"预定位 / I-f 强拖 → 转速建立 → 切观测器闭环"。本文图 11 明确写了"未使用额外起动算法"，代价就是起动段角度误差很大、id 被拉出包络。你自己的固件里，这一段必须单独做状态机，不能指望 NFO 兜底。</p>
+
+<h3>3. 电压用指令值 = 误差直接进观测器</h3>
+<p>因为 y = −<i>R</i><sub>s</sub><b>i</b> + <b>v</b>，任何进入 <b>v</b> 的误差（死区、管压降、母线电压采样偏差、SVPWM 非线性）都<b>逐项累加</b>到 y 上，被纯积分器 (5) 积起来变成角度偏移。论文特意声明"死区 2 μs 已补偿 + 用电压指令值"，这不是可选项，是前提条件。低速时这个偏置最致命，这也解释了为什么作者要在低速注入 i<sub>d</sub>。</p>
+
+<h3>4. R<sub>s</sub> 温漂</h3>
+<p>同理，<i>R</i><sub>s</sub> 误差在 y 中形成与电流成正比的偏置。冷态整定、热态跑几十分钟后 <i>R</i><sub>s</sub> 可涨 20–40%（铜 +0.4%/K），角度偏移随负载电流增大而增大。工程上要么做 <i>R</i><sub>s</sub> 在线辨识，要么沿用本文的 i<sub>d</sub> 注入思路，要么靠"低速不要求精度、高速反电动势占主导"来回避。</p>
+
+<h3>5. 与 VESC 实现的对应</h3>
+<ul>
+<li>VESC 的 <code>flux_observer</code> 用的正是 (3)(4)(8) 这套结构，状态量常写成 λ<sub>α</sub>/λ<sub>β</sub>；<code>FOC_OBSERVER_GAIN</code> 就是 γ 的等价物，因此它的合适值同样随 ψ<sub>m</sub> 变化。</li>
+<li>角度提取用 <code>atan2</code>，且 VESC 会做象限展开/连续化以避免 2π 跳变——本文没讨论这一点，但实际固件必须处理。</li>
+<li>转速仍然靠 PLL（本文 (11)–(13)）从角度里"抠"出来，而不是对角度求差分。PLL 带宽要低于观测器可信带宽，同时高于转速环带宽。</li>
+</ul>
+
+<h3>6. 该文的局限（读的时候要心里有数）</h3>
+<ul>
+<li><b>只适用 SPMSM</b>：<i>L</i> 与 θ 无关是全篇推导的前提。IPMSM（<i>L</i><sub>d</sub> ≠ <i>L</i><sub>q</sub>）不能直接套用，需要扩展磁链模型。</li>
+<li><b>没有位置误差的定量指标</b>：结论基本靠示波器图形说话，没有给出误差 RMS/峰峰值、也没有给出不同转速/负载下的系统性统计。</li>
+<li><b>参数敏感性只做了定性讨论</b>（借 Jansson 的 i<sub>d</sub> 注入），没有 <i>R</i><sub>s</sub>、<i>L</i>、ψ<sub>m</sub> 失配的定量边界。</li>
+<li><b>低速下限 10 r/min 依赖负载与注入</b>：空载低速、或负载突变时能否维持，文中未验证。</li>
+<li><b>控制器设计未展开</b>：电流环/转速环带宽、PI 参数、离散化影响都没给，复现时这一段要自己补。</li>
+</ul>
+</section>
+
+<!-- ====================== 参考文献 ====================== -->
+<section id="s8">
+<h2>参考文献</h2>
+<div class="ref">
+<div>[1] P. C. Krause, <i>Analysis of Electric Machinery</i>. New York: McGraw-Hill, 1986.</div>
+<div>[2] P. P. Acarnley and J. F. Watson, “Review of position-sensorless operation of brushless permanent-magnet machines,” <i>IEEE Trans. Ind. Electron.</i>, vol. 53, no. 2, pp. 352–362, Apr. 2006.</div>
+<div>[3] N. Matsui, “Sensorless PM brushless DC motor drives,” <i>IEEE Trans. Ind. Electron.</i>, vol. 43, no. 2, pp. 300–308, Apr. 1996.</div>
+<div>[4] M. Tomita, T. Senjyu, S. Doki, and S. Okuma, “New sensorless controls for brushless dc motors using disturbance observers and adaptive velocity estimations,” <i>IEEE Trans. Ind. Electron.</i>, vol. 45, no. 2, pp. 274–282, Apr. 1998.</div>
+<div>[5] M. J. Corley and R. D. Lorenz, “Rotor position and velocity estimation for a salient-pole permanent magnet synchronous machine at standstill and high speeds,” <i>IEEE Trans. Ind. Appl.</i>, vol. 34, no. 4, pp. 784–789, Jul./Aug. 1998.</div>
+<div>[6] T. Aihara, T. Toba, T. Yanase, A. Mashimo, and K. Endo, “Sensorless torque control of salient-pole synchronous motor at zero-speed operation,” <i>IEEE Trans. Power Electron.</i>, vol. 14, no. 1, pp. 202–208, Jan. 1999.</div>
+<div>[7] Z. Chen, M. Tomita, S. Doki, and S. Okuma, “New adaptive sliding observers for position- and velocity-sensorless controls of brushless DC motors,” <i>IEEE Trans. Ind. Electron.</i>, vol. 47, no. 3, pp. 582–591, Jun. 2000.</div>
+<div>[8] B. Nahid-Mobarakeh, F. Meibody-Tabar, and F. M. Sargos, “Back EMF estimation-based sensorless control of PMSM: Robustness with respect to measurement errors and inverter irregularities,” <i>IEEE Trans. Ind. Appl.</i>, vol. 43, no. 2, pp. 485–494, Mar./Apr. 2007.</div>
+<div>[9] J. Solsona, M. I. Valla, and C. Muravchik, “On speed and rotor position estimation in permanent-magnet AC drives,” <i>IEEE Trans. Ind. Electron.</i>, vol. 47, no. 5, pp. 1176–1180, Oct. 2000.</div>
+<div>[10] Z. Xu and M. F. Rahman, “An adaptive sliding stator flux observer for a direct-torque-controlled IPM synchronous motor drive,” <i>IEEE Trans. Ind. Electron.</i>, vol. 54, no. 5, pp. 2398–2406, Oct. 2007.</div>
+<div>[11] S. Bolognani, L. Tubiana, and M. Zigliotto, “Extended Kalman filter tuning in sensorless PMSM drives,” <i>IEEE Trans. Ind. Appl.</i>, vol. 39, no. 6, pp. 1741–1747, Nov./Dec. 2003.</div>
+<div>[12] Y. Liu, Z. Q. Zhu, and D. Howe, “Instantaneous torque estimation in sensorless direct-torque-controlled brushless DC motors,” <i>IEEE Trans. Ind. Appl.</i>, vol. 42, no. 5, pp. 1275–1283, Sep./Oct. 2006.</div>
+<div>[13] J. L. Shi, T. H. Liu, and Y. C. Chang, “Adaptive controller design for a sensorless IPMSM drive system with a maximum torque control,” <i>Proc. Inst. Electr. Eng. Electr. Power Appl.</i>, vol. 153, no. 6, pp. 823–833, Nov. 2006.</div>
+<div>[14] S. Ogasawara and H. Akagi, “Implementation and position control performance of a position-sensorless IPM motor drive system based on magnetic saliency,” <i>IEEE Trans. Ind. Appl.</i>, vol. 34, no. 4, pp. 806–812, Jul./Aug. 1998.</div>
+<div>[15] M. Schroedl, “Sensorless control of AC machines at low speed and standstill based on the ‘INFORM’ method,” in <i>Proc. IEEE Ind. Appl. Soc. Annu. Meeting</i>, Oct. 1996, pp. 270–277.</div>
+<div>[16] G. Zhu, A. Kaddouri, L. A. Dessaint, and O. Akhrif, “A nonlinear state observer for the sensorless control of a permanent-magnet AC machine,” <i>IEEE Trans. Ind. Electron.</i>, vol. 48, no. 6, pp. 1098–1108, Dec. 2001.</div>
+<div>[17] R. Ortega, L. Praly, A. Astolfi, J. Lee, and K. Nam, “Two provably stable observers for rotor position and speed of permanent magnet synchronous motors,” LSS, Gif-sur-Yvette Cedex, France, Int. Report LSS, Jan. 2009.</div>
+<div>[18] F. Poulain, L. Praly, and R. Ortega, “An observer for PMSM with application to sensorless control,” ENSMP, Fontainebleau, France, Int. Report ENSMP, Apr. 2008.</div>
+<div>[19] S. Morimoto, K. Kawamoto, M. Sanada, and Y. Takeda, “Sensorless control strategy for salient-pole PMSM based on extended EMF in rotating reference frame,” <i>IEEE Trans. Ind. Appl.</i>, vol. 38, no. 4, pp. 1054–1061, Jul./Aug. 2002.</div>
+<div>[20] J. Solsona, M. I. Valla, and C. Muravchik, “A nonlinear reduced order observer for permanent magnet synchronous motors,” <i>IEEE Trans. Ind. Electron.</i>, vol. 43, no. 4, pp. 492–497, Aug. 1996.</div>
+<div>[21] M. Jansson, L. Harnefors, O. Wallmark, and M. Leksell, “Synchronization at startup and stable rotation reversal of sensorless nonsalient PMSM drives,” <i>IEEE Trans. Ind. Electron.</i>, vol. 53, no. 2, pp. 379–387, Apr. 2006.</div>
+<div>[22] O. Wallmark and L. Harnefors, “Sensorless control of salient PMSM drives in the transient region,” <i>IEEE Trans. Ind. Electron.</i>, vol. 53, no. 4, pp. 1179–1187, Apr. 2006.</div>
+<div>[23] L. Harnefors and H. Nee, “A general algorithm for speed and position estimation of AC motors,” <i>IEEE Trans. Ind. Electron.</i>, vol. 47, no. 1, pp. 77–83, Feb. 2000.</div>
+<div>[24] N. Bianchi, S. Bolognani, J.-H. Jang, and S.-K. Sul, “Comparison of PM motor structures and sensorless control techniques for zero-speed rotor position detection,” <i>IEEE Trans. Power Electron.</i>, vol. 22, no. 6, pp. 2466–2475, Nov. 2007.</div>
+</div>
+</section>
+
+<footer>
+本文档为 IEEE TPEL 2010 论文《Sensorless Control of Surface-Mount Permanent-Magnet Synchronous Motors Based on a Nonlinear Observer》的<b>中文全译版</b>，供学习研究使用，版权归原作者及 IEEE 所有。<br>
+正文为原文逐节翻译；标注“（复现）”“（译注补充）”“译注”的部分为译者添加的图示与说明，不属于原文内容。<br>
+原 PDF：<code>Sensorless_Control_SPMSM_Nonlinear_Observer_Lee_2010.pdf</code>（HAL: hal-00480983）
+</footer>
+</div>
+</body>
+</html>

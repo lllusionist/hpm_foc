@@ -62,3 +62,6 @@ tools/foc_scope/scope_cfg.json
 # 随包带 LICENSE，可再分发），这样别人克隆后无需安装 SDK 即可编译。
 # 切勿用 "lib/" 这类通配规则，否则会漏掉 SDK 里需要的文件。
 # 注意 *.elf 会同时命中 SEGGER 的 Output/Debug/Exe/foc.elf。
+
+# ===== 超大本地参考书 (>100MB 超出 GitHub 限制, 仅保留本地) =====
+docs/FOC_Paper/电机与拖动 .pdf
